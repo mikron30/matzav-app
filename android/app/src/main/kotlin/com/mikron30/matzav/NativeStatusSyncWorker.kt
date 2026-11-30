@@ -87,6 +87,15 @@ class NativeStatusSyncWorker(
             NATIVE_PREFS,
             Context.MODE_PRIVATE,
         )
+        // When a call ends while Flutter is not running, the persisted call
+        // flag may still be true. Reconcile against the actual phone/audio
+        // state so the following transaction does not re-publish "onCall".
+        try {
+            AutomaticStatusMonitor.reconcileNow(applicationContext)
+        } catch (_: Exception) {
+            // Keep retry semantics; never fail the whole sync on a platform
+            // that cannot supply live telephony state.
+        }
         val desired = desiredOverride(prefs)
         recordResult(prefs, "running", desired)
 
@@ -143,6 +152,16 @@ class NativeStatusSyncWorker(
                             }
                         }
 
+                        // An old call/sleep override may remember "driving"
+                        // even though Android already accepted vehicle EXIT.
+                        // Do not resurrect that old trip after the call ends.
+                        if (restore == "driving" &&
+                            !NativeDrivingMonitor.isDrivingActive(applicationContext)) {
+                            restore = NativeDrivingMonitor.returnActivity(applicationContext)
+                                ?.takeIf { DrivingStatusPolicy.stable(it) }
+                                ?: "home"
+                        }
+
                         resultingActivity = restore
                         updates["activity"] = restore
                         updates["automaticNativeOverride"] = FieldValue.delete()
@@ -157,12 +176,20 @@ class NativeStatusSyncWorker(
                         (currentActivity == "sleeping" || currentActivity == "onCall") &&
                         !flutterPrevious.isNullOrEmpty()
                     ) {
-                        resultingActivity = flutterPrevious
-                        updates["activity"] = flutterPrevious
+                        val restore = if (flutterPrevious == "driving" &&
+                            !NativeDrivingMonitor.isDrivingActive(applicationContext)) {
+                            NativeDrivingMonitor.returnActivity(applicationContext)
+                                ?.takeIf { DrivingStatusPolicy.stable(it) }
+                                ?: "home"
+                        } else {
+                            flutterPrevious
+                        }
+                        resultingActivity = restore
+                        updates["activity"] = restore
                         updates["automaticNativeOverride"] = FieldValue.delete()
                         updates["automaticPreviousActivity"] = FieldValue.delete()
 
-                        if (isBusyActivity(flutterPrevious)) {
+                        if (isBusyActivity(restore)) {
                             forceBusyAvailability(data, updates)
                         } else {
                             restoreBusyAvailability(data, updates)
