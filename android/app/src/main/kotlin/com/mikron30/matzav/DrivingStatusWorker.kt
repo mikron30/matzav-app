@@ -75,6 +75,15 @@ class DrivingStatusWorker(context: Context, parameters: WorkerParameters) : Work
         val zonesEnabled = flutterPrefs.getBoolean(FLUTTER_ZONES_ENABLED_KEY, legacyDefault)
         val awayEnabled = flutterPrefs.getBoolean(FLUTTER_AWAY_ENABLED_KEY, zonesEnabled)
 
+        // A call flag can outlive the real call after the process is killed.
+        // Re-check live cellular/audio state in this headless worker before
+        // allowing a stale flag to defer the EXIT indefinitely.
+        try {
+            AutomaticStatusMonitor.reconcileNow(applicationContext)
+        } catch (error: Exception) {
+            Log.w("MatzavDriving", "Live call reconciliation unavailable", error)
+        }
+
         recordResult(state, "running")
         val gpsEvidence = readRecentGpsEvidence()
         recordGpsEvidence(state, gpsEvidence)
