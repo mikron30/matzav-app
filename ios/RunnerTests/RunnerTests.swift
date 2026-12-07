@@ -1,12 +1,21 @@
-import Flutter
-import UIKit
 import XCTest
+@testable import Runner
 
-class RunnerTests: XCTestCase {
-
-  func testExample() {
-    // If you add code to the Runner application, consider adding tests here.
-    // See https://developer.apple.com/documentation/xctest for more information about using XCTest.
+final class RunnerTests: XCTestCase {
+  func testCallKitIsDisabledForMainlandChina() {
+    XCTAssertFalse(MatzavCallKitAvailability.allowsObservation(in: "CHN"))
+    XCTAssertFalse(MatzavCallKitAvailability.allowsObservation(in: "chn"))
   }
 
+  func testCallKitIsDisabledWhenStorefrontIsUnavailable() {
+    for code in [nil, "", "CN", "ZZZ", "123"] as [String?] {
+      XCTAssertFalse(MatzavCallKitAvailability.allowsObservation(in: code))
+    }
+  }
+
+  func testCallKitRemainsAvailableInOtherStorefronts() {
+    for code in ["ISR", "USA", "HKG", "MAC", "TWN"] {
+      XCTAssertTrue(MatzavCallKitAvailability.allowsObservation(in: code))
+    }
+  }
 }

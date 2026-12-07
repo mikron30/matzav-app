@@ -1,9 +1,23 @@
 import CallKit
 import Flutter
+import StoreKit
 import UIKit
 
+enum MatzavCallKitAvailability {
+  static func allowsObservation(in countryCode: String?) -> Bool {
+    guard let code = countryCode?.uppercased(), code != "CHN", code != "ZZZ" else {
+      return false
+    }
+    // StoreKit storefronts use ISO 3166-1 alpha-3 codes, not device locale.
+    return code.utf8.count == 3 && code.utf8.allSatisfy { (65...90).contains($0) }
+  }
+}
+
 private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelegate {
-  private let callObserver = CXCallObserver()
+  // Do not instantiate CallKit until the App Store storefront is known and allowed.
+  private var callObserver: CXCallObserver?
+  private var storefrontLookup: Task<Void, Never>?
+  private var storefrontUpdates: Task<Void, Never>?
   private weak var channel: FlutterMethodChannel?
 
   private var callsEnabled = false
@@ -13,22 +27,35 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   init(channel: FlutterMethodChannel) {
     self.channel = channel
     super.init()
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(refreshCallStorefront),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+  }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    storefrontLookup?.cancel()
+    storefrontUpdates?.cancel()
   }
 
   func start(callsEnabled: Bool, sleepEnabled: Bool) {
+    let wasEnabled = self.callsEnabled
     self.callsEnabled = callsEnabled
     self.sleepEnabled = sleepEnabled
-
-    if callsEnabled {
-      callObserver.setDelegate(self, queue: .main)
-    } else {
-      callObserver.setDelegate(nil, queue: nil)
-    }
 
     if !sleepEnabled {
       derivedSleepActive = false
     }
 
+    if !callsEnabled {
+      stopWatchingStorefront()
+    } else if !wasEnabled {
+      startWatchingStorefront()
+      refreshCallStorefront()
+    }
     emitCurrentOverride()
   }
 
@@ -36,8 +63,8 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
     callsEnabled = false
     sleepEnabled = false
     derivedSleepActive = false
-    callObserver.setDelegate(nil, queue: nil)
-    emitOverride("none")
+    stopWatchingStorefront()
+    emitCurrentOverride()
   }
 
   func setDerivedSleepActive(_ active: Bool) {
@@ -46,7 +73,7 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   }
 
   func currentOverride() -> String {
-    if callsEnabled {
+    if let callObserver {
       // Match Android behavior: only an established conversation counts as
       // "onCall". Ringing/dialing alone does not change the user's status.
       let activeConnectedCall = callObserver.calls.contains {
@@ -65,10 +92,10 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   }
 
   func diagnostics() -> [String: Any] {
-    let calls = callObserver.calls
+    let calls = callObserver?.calls ?? []
     return [
       "platform": "ios",
-      "callsEnabled": callsEnabled,
+      "callsEnabled": callObserver != nil,
       "sleepEnabled": sleepEnabled,
       "derivedSleepActive": derivedSleepActive,
       "observedCallCount": calls.count,
@@ -78,18 +105,72 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   }
 
   func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+    guard self.callObserver === callObserver else { return }
     emitCurrentOverride()
   }
 
-  private func emitCurrentOverride() {
-    emitOverride(currentOverride())
+  private func startWatchingStorefront() {
+    guard storefrontUpdates == nil else { return }
+    if #available(iOS 15.0, *) {
+      storefrontUpdates = Task { @MainActor [weak self] in
+        for await storefront in Storefront.updates {
+          guard !Task.isCancelled, let self, self.callsEnabled else { return }
+          self.storefrontLookup?.cancel()
+          self.applyCallStorefront(storefront.countryCode)
+        }
+      }
+    }
   }
 
-  private func emitOverride(_ value: String) {
+  private func stopWatchingStorefront() {
+    storefrontLookup?.cancel()
+    storefrontLookup = nil
+    storefrontUpdates?.cancel()
+    storefrontUpdates = nil
+    detachCallObserver()
+  }
+
+  @objc private func refreshCallStorefront() {
+    guard callsEnabled else { return }
+    storefrontLookup?.cancel()
+    if #available(iOS 15.0, *) {
+      // Recheck on activation, without using an old region while the lookup runs.
+      detachCallObserver()
+      emitCurrentOverride()
+      storefrontLookup = Task { @MainActor [weak self] in
+        let storefront = await Storefront.current
+        guard !Task.isCancelled, let self, self.callsEnabled else { return }
+        self.applyCallStorefront(storefront?.countryCode)
+      }
+    } else {
+      applyCallStorefront(SKPaymentQueue.default().storefront?.countryCode)
+    }
+  }
+
+  private func applyCallStorefront(_ countryCode: String?) {
+    if callsEnabled && MatzavCallKitAvailability.allowsObservation(in: countryCode) {
+      if callObserver == nil {
+        let observer = CXCallObserver()
+        callObserver = observer
+        observer.setDelegate(self, queue: .main)
+      }
+    } else {
+      detachCallObserver()
+    }
+    emitCurrentOverride()
+  }
+
+  private func detachCallObserver() {
+    callObserver?.setDelegate(nil, queue: nil)
+    callObserver = nil
+  }
+
+  private func emitCurrentOverride() {
     DispatchQueue.main.async { [weak self] in
-      self?.channel?.invokeMethod(
+      guard let self else { return }
+      self.channel?.invokeMethod(
         "statusOverrideChanged",
-        arguments: ["activity": value]
+        arguments: ["activity": self.currentOverride()]
       )
     }
   }
