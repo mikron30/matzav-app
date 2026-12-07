@@ -10,6 +10,7 @@ workflows:
         bundle_identifier: com.mikron30.matzav
       vars:
         BUNDLE_ID: com.mikron30.matzav
+        APP_STORE_APPLE_ID: 6814134567
       flutter: stable
       xcode: latest
 
@@ -34,9 +35,18 @@ workflows:
 
       - name: Build IPA
         script: |
+          set -e
+          LATEST_BUILD_NUMBER="$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID")"
+          case "$LATEST_BUILD_NUMBER" in
+            ''|*[!0-9]*) echo "Could not determine the latest Apple build number" >&2; exit 1 ;;
+          esac
+          # Build 17 is already uploaded, even if this CI application has no build history.
+          if [ "$LATEST_BUILD_NUMBER" -lt 17 ]; then LATEST_BUILD_NUMBER=17; fi
+          IOS_BUILD_NUMBER=$((LATEST_BUILD_NUMBER + 1))
+          if [ "${BUILD_NUMBER:-0}" -gt "$IOS_BUILD_NUMBER" ]; then IOS_BUILD_NUMBER="$BUILD_NUMBER"; fi
           flutter build ipa --release \
             --build-name=1.0 \
-            --build-number="$BUILD_NUMBER" \
+            --build-number="$IOS_BUILD_NUMBER" \
             --export-options-plist=/Users/builder/export_options.plist
 
     artifacts:
