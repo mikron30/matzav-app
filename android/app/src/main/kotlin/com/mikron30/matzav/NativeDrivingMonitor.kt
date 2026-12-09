@@ -185,6 +185,7 @@ object NativeDrivingMonitor {
             if (oldOwner != null) {
                 WorkManager.getInstance(appContext).cancelUniqueWork(workName(oldOwner))
                 WorkManager.getInstance(appContext).cancelUniqueWork(expiryWorkName(oldOwner))
+                WorkManager.getInstance(appContext).cancelUniqueWork(repairWorkName(oldOwner))
             }
             // Never carry another account's trip or restoration status forward.
             state.edit().clear().putString(KEY_OWNER, user.uid).apply()
