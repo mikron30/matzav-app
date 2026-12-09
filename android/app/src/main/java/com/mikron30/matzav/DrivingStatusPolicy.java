@@ -85,8 +85,10 @@ public final class DrivingStatusPolicy {
             if (!"driving".equals(current)) changes.put("activity", "driving");
             adjustAvailability(profile, changes, "driving", now);
         } else {
-            // Do not undo a manual change made after the detected trip.
-            if (owned && "driving".equals(current)) {
+            // Recover even if the native ownership flag was lost while a
+            // Flutter write or a previous retry left activity="driving".
+            // A current manual non-driving activity is never overwritten.
+            if ("driving".equals(current)) {
                 String restore = safe(saved != null ? saved : fallback);
                 if ("meeting".equals(restore) && expired(profile.get("activityTimerEndsAt"), now)) {
                     restore = safe(string(profile.get("activityTimerPrevious"), "home"));
