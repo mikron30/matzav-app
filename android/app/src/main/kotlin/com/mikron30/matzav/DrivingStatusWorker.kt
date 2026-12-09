@@ -275,7 +275,7 @@ class DrivingStatusWorker(context: Context, parameters: WorkerParameters) : Work
             val items = if (old.isBlank()) mutableListOf() else old.lines().toMutableList()
             items.add(line)
             while (items.size > 180) items.removeAt(0)
-            flutterPrefs.edit().putString(key, items.joinToString("\\n")).commit()
+            flutterPrefs.edit().putString(key, items.joinToString("\n")).commit()
         }
     }
 
