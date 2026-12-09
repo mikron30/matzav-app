@@ -18,6 +18,7 @@ class DiagnosticExportService {
   static const _nativeSnapshotKey = 'matzav_native_debug_snapshot_v47';
   static const _nativeLogKey = 'matzav_native_debug_log_v47';
   static const _nativeProfileHistoryKey = 'matzav_native_profile_history_v72';
+  static const _nativeOverrideHistoryKey = 'matzav_native_override_history_v72';
   static const MethodChannel _automaticStatusChannel = MethodChannel(
     'com.mikron30.matzav/automatic_status',
   );
@@ -159,6 +160,9 @@ class DiagnosticExportService {
       ..writeln('[NATIVE PROFILE SYNC HISTORY — OLDEST TO NEWEST]')
       ..writeln(prefs.getString(_nativeProfileHistoryKey) ?? 'none')
       ..writeln()
+      ..writeln('[NATIVE CALL/SLEEP CLOUD RESTORE HISTORY — OLDEST TO NEWEST]')
+      ..writeln(prefs.getString(_nativeOverrideHistoryKey) ?? 'none')
+      ..writeln()
       ..writeln('[NATIVE ANDROID RECENT EVENTS]')
       ..writeln(prefs.getString(_nativeLogKey) ?? 'none')
       ..writeln()
@@ -195,6 +199,7 @@ class DiagnosticExportService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_nativeLogKey);
     await prefs.remove(_nativeProfileHistoryKey);
+    await prefs.remove(_nativeOverrideHistoryKey);
   }
 
   Future<Map<String, dynamic>?> _readLiveCallState() async {
