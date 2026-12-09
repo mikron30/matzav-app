@@ -38,8 +38,13 @@ public final class DrivingStatusPolicyTest {
         manual.put("activity", "work");
         equal("exit preserves a later manual status", "work",
                 apply(manual, change(manual, false)).get("activity"));
-        check("manual driving without native ownership is left alone",
-                change(map("activity", "driving"), false).isEmpty());
+        equal("lost native ownership still clears stuck driving", "home",
+                apply(map("activity", "driving"), change(map("activity", "driving"), false)).get("activity"));
+        equal("lost ownership uses saved previous location", "work",
+                DrivingStatusPolicy.updates(map("activity", "driving",
+                        "nativeDrivingPreviousActivity", "work"), false, false, "home", NOW).get("activity"));
+        check("non-driving manual status remains unchanged when ownership missing",
+                change(map("activity", "work"), false).isEmpty());
 
         check("call priority while entering", DrivingStatusPolicy.updates(home, true, true, "home", NOW).isEmpty());
         check("sleep priority while exiting", DrivingStatusPolicy.updates(entered, false, true, "home", NOW).isEmpty());
