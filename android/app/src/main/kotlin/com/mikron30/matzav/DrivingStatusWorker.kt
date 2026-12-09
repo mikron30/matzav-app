@@ -24,6 +24,11 @@ class DrivingStatusWorker(context: Context, parameters: WorkerParameters) : Work
         val kind: String,
         val returnActivity: String? = null,
         val locationResolvedActivity: String? = null,
+        val beforeActivity: String? = null,
+        val afterActivity: String? = null,
+        val cloudOwned: Boolean? = null,
+        val changedKeys: String = "",
+        val nativeActive: Boolean? = null,
     )
 
     private data class GpsEvidence(
@@ -168,13 +173,24 @@ class DrivingStatusWorker(context: Context, parameters: WorkerParameters) : Work
                     changes["activity"] as? String ?: data["activity"] as? String
                 }
                 SyncOutcome(
-                    "applied",
-                    returnActivity?.takeIf { DrivingStatusPolicy.stable(it) },
-                    locationResolvedActivity,
+                    kind = "applied",
+                    returnActivity = returnActivity?.takeIf { DrivingStatusPolicy.stable(it) },
+                    locationResolvedActivity = locationResolvedActivity,
+                    beforeActivity = data["activity"] as? String,
+                    afterActivity = (changes["activity"] as? String)
+                        ?: data["activity"] as? String,
+                    cloudOwned = data["nativeDrivingDetected"] == true,
+                    changedKeys = changes.keys.sorted().joinToString(","),
+                    nativeActive = active,
                 )
             }, 20, TimeUnit.SECONDS)
 
             recordResult(state, outcome.kind)
+            recordProfileSyncHistory(
+                owner, revision, outcome,
+                gpsEvidence,
+                if (outcome.kind == "applied") null else outcome.kind,
+            )
             outcome.locationResolvedActivity?.let {
                 recordLocationResolvedActivity(state, it, gpsEvidence)
             }
@@ -204,8 +220,62 @@ class DrivingStatusWorker(context: Context, parameters: WorkerParameters) : Work
         } catch (error: Exception) {
             if (error is InterruptedException) Thread.currentThread().interrupt()
             recordResult(state, "error_retry", error.message ?: error.javaClass.simpleName)
+            recordProfileSyncHistory(
+                owner, revision, SyncOutcome("error_retry"), gpsEvidence,
+                error.javaClass.simpleName,
+            )
             Log.w("MatzavDriving", "Vehicle status sync will retry", error)
             return Result.retry()
+        }
+    }
+
+    // Small persistent timeline; no coordinates, phone numbers or contact data.
+    // Written after Firestore transactions, never inside a retried transaction.
+    private fun recordProfileSyncHistory(
+        owner: String,
+        revision: Long,
+        outcome: SyncOutcome,
+        gps: GpsEvidence,
+        reason: String?,
+    ) {
+        val flutterPrefs = applicationContext.getSharedPreferences(
+            NativeDrivingMonitor.FLUTTER_PREFS, Context.MODE_PRIVATE,
+        )
+        val key = "flutter.matzav_native_profile_history_v72"
+        val now = System.currentTimeMillis()
+        val line = buildString {
+            append(now)
+            append(" drivingSync rev=")
+            append(revision)
+            append(" result=")
+            append(outcome.kind)
+            append(" nativeActive=")
+            append(outcome.nativeActive ?: NativeDrivingMonitor.isDrivingActive(applicationContext))
+            append(" cloudBefore=")
+            append(outcome.beforeActivity ?: "?")
+            append(" cloudAfter=")
+            append(outcome.afterActivity ?: "?")
+            append(" owned=")
+            append(outcome.cloudOwned?.toString() ?: "?")
+            append(" writes=")
+            append(outcome.changedKeys.ifEmpty { "-" })
+            append(" gpsAgeMs=")
+            append(if (gps.available) gps.ageMs else -1)
+            append(" gpsAccuracyM=")
+            append(if (gps.available) gps.accuracyM else -1f)
+            append(" resolved=")
+            append(outcome.locationResolvedActivity ?: "-")
+            if (reason != null) {
+                append(" reason=")
+                append(reason.take(70))
+            }
+        }
+        synchronized(DrivingStatusWorker::class.java) {
+            val old = flutterPrefs.getString(key, "").orEmpty()
+            val items = if (old.isBlank()) mutableListOf() else old.lines().toMutableList()
+            items.add(line)
+            while (items.size > 180) items.removeAt(0)
+            flutterPrefs.edit().putString(key, items.joinToString("\\n")).commit()
         }
     }
 
