@@ -108,10 +108,10 @@ class NativeStatusSyncWorker(
             .document(owner)
 
         return try {
-            Tasks.await(
+            val syncSummary = Tasks.await(
                 FirebaseFirestore.getInstance().runTransaction { transaction ->
                     val snapshot = transaction.get(ref)
-                    if (!snapshot.exists()) return@runTransaction false
+                    if (!snapshot.exists()) return@runTransaction "profile_missing"
 
                     val data = HashMap<String, Any>(snapshot.data ?: emptyMap())
                     val currentActivity = data["activity"] as? String ?: "home"
@@ -206,13 +206,18 @@ class NativeStatusSyncWorker(
                         updates["updatedAt"] = FieldValue.serverTimestamp()
                         transaction.set(ref, updates, SetOptions.merge())
                     }
-                    true
+                    val afterActivity = updates["activity"] as? String ?: currentActivity
+                    "before=$currentActivity after=$afterActivity " +
+                        "cloudOverride=${nativeOverride ?: "-"} " +
+                        "restoredFrom=${storedPrevious ?: flutterPrevious ?: "-"} " +
+                        "writes=${updates.keys.sorted().joinToString(",")}"
                 },
                 20,
                 TimeUnit.SECONDS,
             )
 
             recordResult(prefs, "applied", desired)
+            recordOverrideHistory("applied", desired, syncSummary)
             NativeDrivingMonitor.scheduleStatusSync(applicationContext)
             Result.success()
         } catch (error: Exception) {
@@ -223,7 +228,25 @@ class NativeStatusSyncWorker(
                 desired,
                 error.message ?: error.javaClass.simpleName,
             )
+            recordOverrideHistory("error_retry", desired, error.javaClass.simpleName)
             Result.retry()
+        }
+    }
+
+    private fun recordOverrideHistory(result: String, desired: String, detail: String) {
+        val prefs = applicationContext.getSharedPreferences(
+            FLUTTER_PREFS, Context.MODE_PRIVATE,
+        )
+        val key = "flutter.matzav_native_override_history_v72"
+        val line = "${System.currentTimeMillis()} overrideSync result=$result " +
+            "desired=$desired nativeDriving=${NativeDrivingMonitor.isDrivingActive(applicationContext)} " +
+            detail.replace("\n", " ").take(350)
+        synchronized(NativeStatusSyncWorker::class.java) {
+            val old = prefs.getString(key, "").orEmpty()
+            val rows = if (old.isBlank()) mutableListOf() else old.lines().toMutableList()
+            rows.add(line)
+            while (rows.size > 120) rows.removeAt(0)
+            prefs.edit().putString(key, rows.joinToString("\n")).commit()
         }
     }
 
