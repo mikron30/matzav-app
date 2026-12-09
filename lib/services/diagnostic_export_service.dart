@@ -17,6 +17,7 @@ class DiagnosticExportService {
 
   static const _nativeSnapshotKey = 'matzav_native_debug_snapshot_v47';
   static const _nativeLogKey = 'matzav_native_debug_log_v47';
+  static const _nativeProfileHistoryKey = 'matzav_native_profile_history_v72';
   static const MethodChannel _automaticStatusChannel = MethodChannel(
     'com.mikron30.matzav/automatic_status',
   );
@@ -31,6 +32,7 @@ class DiagnosticExportService {
         .doc(uid)
         .get();
     final profile = profileSnapshot.data() ?? const <String, dynamic>{};
+    final profileReadAt = DateTime.now();
     final zones = await UserRepository.instance.getZones(uid);
     final dartLog = await DebugLogService.instance.read();
     final liveCallState = await _readLiveCallState();
@@ -67,7 +69,11 @@ class DiagnosticExportService {
         '${prefs.getString('automatic_status_previous_activity_v1') ?? 'none'}',
       )
       ..writeln()
-      ..writeln('[CURRENT PROFILE]');
+      ..writeln('[CURRENT PROFILE]')
+      ..writeln('firestoreReadAt=${profileReadAt.toIso8601String()}')
+      ..writeln('firestoreFromCache=${profileSnapshot.metadata.isFromCache}')
+      ..writeln('firestoreHasPendingWrites=${profileSnapshot.metadata.hasPendingWrites}')
+      ..writeln('firestoreDocumentExists=${profileSnapshot.exists}');
 
     const profileKeys = <String>[
       'activity',
@@ -150,6 +156,9 @@ class DiagnosticExportService {
       ..writeln('[NATIVE ANDROID SNAPSHOT]')
       ..writeln(_prettyJsonOrText(prefs.getString(_nativeSnapshotKey)))
       ..writeln()
+      ..writeln('[NATIVE PROFILE SYNC HISTORY — OLDEST TO NEWEST]')
+      ..writeln(prefs.getString(_nativeProfileHistoryKey) ?? 'none')
+      ..writeln()
       ..writeln('[NATIVE ANDROID RECENT EVENTS]')
       ..writeln(prefs.getString(_nativeLogKey) ?? 'none')
       ..writeln()
@@ -185,6 +194,7 @@ class DiagnosticExportService {
     await DebugLogService.instance.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_nativeLogKey);
+    await prefs.remove(_nativeProfileHistoryKey);
   }
 
   Future<Map<String, dynamic>?> _readLiveCallState() async {
