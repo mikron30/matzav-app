@@ -17,9 +17,11 @@ import android.os.Looper
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.Operation
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
@@ -100,6 +102,7 @@ object NativeDrivingMonitor {
     private const val REQUEST_CODE = 44220
     private const val LEGACY_REQUEST_CODE = 43220
     private const val EXPIRY_WORK_PREFIX = "matzav-driving-expiry-"
+    private const val REPAIR_WORK_PREFIX = "matzav-driving-repair-"
     private var registered = false
     private var registering = false
 
@@ -171,6 +174,7 @@ object NativeDrivingMonitor {
             prefs(appContext).getString(KEY_OWNER, null)?.let {
                 WorkManager.getInstance(appContext).cancelUniqueWork(workName(it))
                 WorkManager.getInstance(appContext).cancelUniqueWork(expiryWorkName(it))
+                WorkManager.getInstance(appContext).cancelUniqueWork(repairWorkName(it))
             }
             return
         }
@@ -190,12 +194,16 @@ object NativeDrivingMonitor {
             return
         }
         expireOrScheduleActiveWatchdog(appContext, user.uid)
+        schedulePeriodicRepair(appContext, user.uid)
         if (!registered && !registering) registerUpdates(appContext)
         if (state.getBoolean(KEY_PENDING, false)) scheduleStatusSync(appContext)
         rememberCurrentNonDriving(appContext, user.uid)
     }
 
     fun stop(context: Context) {
+        prefs(context).getString(KEY_OWNER, null)?.let {
+            WorkManager.getInstance(context).cancelUniqueWork(repairWorkName(it))
+        }
         removeUpdates(context)
         if (prefs(context).getBoolean(KEY_ACTIVE, false)) {
             val owner = prefs(context).getString(KEY_OWNER, null) ?: return
@@ -312,6 +320,27 @@ object NativeDrivingMonitor {
             (prefs.getBoolean("call_enabled", false) && prefs.getBoolean("call_active", false)) ||
             (prefs.getBoolean("sleep_enabled", false) && prefs.getBoolean("sleep_active", false)))
     }
+
+    private fun schedulePeriodicRepair(context: Context, owner: String) {
+        // A later Flutter/cloud write can resurrect "driving" after EXIT was
+        // synchronized. Keep a low-frequency, persistent repair path even when
+        // there is no pending native transition. Android may defer the work.
+        val request = PeriodicWorkRequestBuilder<DrivingStatusWorker>(
+            15, TimeUnit.MINUTES,
+        )
+            .setInputData(workDataOf(KEY_OWNER to owner))
+            .setConstraints(
+                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+            )
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            repairWorkName(owner),
+            ExistingPeriodicWorkPolicy.KEEP,
+            request,
+        )
+    }
+
+    private fun repairWorkName(owner: String) = "$REPAIR_WORK_PREFIX$owner"
 
     private fun workName(owner: String) = "matzav-driving-status-$owner"
     private fun expiryWorkName(owner: String) = "$EXPIRY_WORK_PREFIX$owner"
