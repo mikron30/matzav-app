@@ -21,7 +21,7 @@ def only(rows, label):
     return rows[0]
 
 def related(resource, key):
-    return (resource.get("relationships") or {}).get(key, {}).get("data") or {}
+    return ((resource.get("relationships") or {}).get(key) or {}).get("data") or {}
 
 def version_state(r):
     a = r["attributes"]
@@ -32,11 +32,8 @@ build = only(resources(command("builds", "list", "--app-id", APP_ID,
     "--processing-state", "VALID", "--not-expired")), "processed iOS Build 20")
 versions = resources(command("apps", "app-store-versions", APP_ID, "--platform", "IOS"))
 version = only([r for r in versions if r["attributes"]["versionString"] in VERSION], "iOS version 1.0")
-reviews = resources(command("apps", "list-review-submissions", APP_ID, "--platform", "IOS",
-    "--review-submission-state", "UNRESOLVED_ISSUES",
-    "--review-submission-state", "READY_FOR_REVIEW",
-    "--review-submission-state", "WAITING_FOR_REVIEW",
-    "--review-submission-state", "IN_REVIEW"))
+reviews = [r for r in resources(command("apps", "list-review-submissions", APP_ID, "--platform", "IOS"))
+    if r["attributes"]["state"] in ("UNRESOLVED_ISSUES", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW")]
 review = only(reviews, "iOS review submission")
 review_state = review["attributes"]["state"]
 linked_version = related(review, "appStoreVersionForReview").get("id")
