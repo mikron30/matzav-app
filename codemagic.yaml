@@ -70,3 +70,12 @@ workflows:
       app_store_connect:
         auth: integration
         submit_to_testflight: false
+
+  ios-review-submit-20:
+    name: Matzav iOS review submission 20
+    max_build_duration: 15
+    integrations:
+      app_store_connect: Codemagic matzav
+    scripts:
+      - name: Submit processed iOS Build 20 to the existing review
+        script: python3 scripts/submit_ios_review_20.py
