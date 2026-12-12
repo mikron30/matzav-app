@@ -18,8 +18,17 @@ void main() {
   late bool productAvailable;
   late FutureOr<String> Function() purchase;
 
-  setUp(() {
+  PremiumService iosService() {
+    final previous = debugDefaultTargetPlatformOverride;
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      return PremiumService();
+    } finally {
+      debugDefaultTargetPlatformOverride = previous;
+    }
+  }
+
+  setUp(() {
     calls = <String>[];
     knownEntitlement = false;
     restoreEntitlement = false;
@@ -47,7 +56,6 @@ void main() {
 
   tearDown(() {
     messenger.setMockMethodCallHandler(channel, null);
-    debugDefaultTargetPlatformOverride = null;
   });
 
   test(
@@ -55,7 +63,7 @@ void main() {
     () async {
       purchase = () => 'owned';
       restoreEntitlement = true;
-      final service = PremiumService();
+      final service = iosService();
       addTearDown(service.dispose);
       await service.initialize();
       expect(calls, ['knownEntitlement', 'product']);
@@ -71,7 +79,7 @@ void main() {
   for (final outcome in ['cancelled', 'pending', 'unverified', 'unavailable']) {
     test('$outcome does not grant Premium or leave purchase busy', () async {
       purchase = () => outcome;
-      final service = PremiumService();
+      final service = iosService();
       addTearDown(service.dispose);
       await service.initialize();
       expect(await service.buyPremium(), isFalse);
@@ -82,7 +90,7 @@ void main() {
 
   test('missing product never starts Buy', () async {
     productAvailable = false;
-    final service = PremiumService();
+    final service = iosService();
     addTearDown(service.dispose);
     await service.initialize();
     expect(service.productAvailable, isFalse);
@@ -95,7 +103,7 @@ void main() {
     'a previously confirmed and reverified purchase survives launch',
     () async {
       knownEntitlement = true;
-      final service = PremiumService();
+      final service = iosService();
       addTearDown(service.dispose);
       await service.initialize();
       expect(service.isPremium, isTrue);
@@ -108,7 +116,7 @@ void main() {
   ) async {
     final response = Completer<String>();
     purchase = () => response.future;
-    final service = PremiumService();
+    final service = iosService();
     addTearDown(service.dispose);
     await tester.pumpWidget(
       MaterialApp(home: PremiumScreen(premiumService: service)),
