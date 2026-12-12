@@ -1,9 +1,23 @@
 import CallKit
 import Flutter
+import StoreKit
 import UIKit
 
+enum MatzavCallKitAvailability {
+  static func allowsObservation(in countryCode: String?) -> Bool {
+    guard let code = countryCode?.uppercased(), code != "CHN", code != "ZZZ" else {
+      return false
+    }
+    // StoreKit storefronts use ISO 3166-1 alpha-3 codes, not device locale.
+    return code.utf8.count == 3 && code.utf8.allSatisfy { (65...90).contains($0) }
+  }
+}
+
 private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelegate {
-  private let callObserver = CXCallObserver()
+  // Do not instantiate CallKit until the App Store storefront is known and allowed.
+  private var callObserver: CXCallObserver?
+  private var storefrontLookup: Task<Void, Never>?
+  private var storefrontUpdates: Task<Void, Never>?
   private weak var channel: FlutterMethodChannel?
 
   private var callsEnabled = false
@@ -13,22 +27,35 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   init(channel: FlutterMethodChannel) {
     self.channel = channel
     super.init()
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(refreshCallStorefront),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+  }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    storefrontLookup?.cancel()
+    storefrontUpdates?.cancel()
   }
 
   func start(callsEnabled: Bool, sleepEnabled: Bool) {
+    let wasEnabled = self.callsEnabled
     self.callsEnabled = callsEnabled
     self.sleepEnabled = sleepEnabled
-
-    if callsEnabled {
-      callObserver.setDelegate(self, queue: .main)
-    } else {
-      callObserver.setDelegate(nil, queue: nil)
-    }
 
     if !sleepEnabled {
       derivedSleepActive = false
     }
 
+    if !callsEnabled {
+      stopWatchingStorefront()
+    } else if !wasEnabled {
+      startWatchingStorefront()
+      refreshCallStorefront()
+    }
     emitCurrentOverride()
   }
 
@@ -36,8 +63,8 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
     callsEnabled = false
     sleepEnabled = false
     derivedSleepActive = false
-    callObserver.setDelegate(nil, queue: nil)
-    emitOverride("none")
+    stopWatchingStorefront()
+    emitCurrentOverride()
   }
 
   func setDerivedSleepActive(_ active: Bool) {
@@ -46,7 +73,7 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   }
 
   func currentOverride() -> String {
-    if callsEnabled {
+    if let callObserver {
       // Match Android behavior: only an established conversation counts as
       // "onCall". Ringing/dialing alone does not change the user's status.
       let activeConnectedCall = callObserver.calls.contains {
@@ -65,10 +92,10 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   }
 
   func diagnostics() -> [String: Any] {
-    let calls = callObserver.calls
+    let calls = callObserver?.calls ?? []
     return [
       "platform": "ios",
-      "callsEnabled": callsEnabled,
+      "callsEnabled": callObserver != nil,
       "sleepEnabled": sleepEnabled,
       "derivedSleepActive": derivedSleepActive,
       "observedCallCount": calls.count,
@@ -78,25 +105,226 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
   }
 
   func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+    guard self.callObserver === callObserver else { return }
     emitCurrentOverride()
   }
 
-  private func emitCurrentOverride() {
-    emitOverride(currentOverride())
+  private func startWatchingStorefront() {
+    guard storefrontUpdates == nil else { return }
+    if #available(iOS 15.0, *) {
+      storefrontUpdates = Task { @MainActor [weak self] in
+        for await storefront in Storefront.updates {
+          guard !Task.isCancelled, let self, self.callsEnabled else { return }
+          self.storefrontLookup?.cancel()
+          self.applyCallStorefront(storefront.countryCode)
+        }
+      }
+    }
   }
 
-  private func emitOverride(_ value: String) {
+  private func stopWatchingStorefront() {
+    storefrontLookup?.cancel()
+    storefrontLookup = nil
+    storefrontUpdates?.cancel()
+    storefrontUpdates = nil
+    detachCallObserver()
+  }
+
+  @objc private func refreshCallStorefront() {
+    guard callsEnabled else { return }
+    storefrontLookup?.cancel()
+    if #available(iOS 15.0, *) {
+      // Recheck on activation, without using an old region while the lookup runs.
+      detachCallObserver()
+      emitCurrentOverride()
+      storefrontLookup = Task { @MainActor [weak self] in
+        let storefront = await Storefront.current
+        guard !Task.isCancelled, let self, self.callsEnabled else { return }
+        self.applyCallStorefront(storefront?.countryCode)
+      }
+    } else {
+      applyCallStorefront(SKPaymentQueue.default().storefront?.countryCode)
+    }
+  }
+
+  private func applyCallStorefront(_ countryCode: String?) {
+    if callsEnabled && MatzavCallKitAvailability.allowsObservation(in: countryCode) {
+      if callObserver == nil {
+        let observer = CXCallObserver()
+        callObserver = observer
+        observer.setDelegate(self, queue: .main)
+      }
+    } else {
+      detachCallObserver()
+    }
+    emitCurrentOverride()
+  }
+
+  private func detachCallObserver() {
+    callObserver?.setDelegate(nil, queue: nil)
+    callObserver = nil
+  }
+
+  private func emitCurrentOverride() {
     DispatchQueue.main.async { [weak self] in
-      self?.channel?.invokeMethod(
+      guard let self else { return }
+      self.channel?.invokeMethod(
         "statusOverrideChanged",
-        arguments: ["activity": value]
+        arguments: ["activity": self.currentOverride()]
       )
     }
   }
 }
 
+// The iOS buy button uses the result of its own StoreKit purchase call.
+// A restored or replayed transaction must never complete a Buy action.
+enum MatzavPremiumPurchasePolicy {
+  static func isNewPurchase(
+    purchasedAt: Date,
+    originalPurchaseAt: Date,
+    startedAt: Date
+  ) -> Bool {
+    // StoreKit can report purchase dates at whole-second precision.
+    let startSecond = floor(startedAt.timeIntervalSince1970)
+    return purchasedAt.timeIntervalSince1970 >= startSecond
+      && originalPurchaseAt.timeIntervalSince1970 >= startSecond
+  }
+}
+
+@available(iOS 15.0, *)
+@MainActor
+private enum MatzavPremiumStore {
+  static let productID = "matzav_premium"
+  private static let knownTransactionKey = "matzav.verifiedPremiumTransaction"
+  private static var busy = false
+
+  static func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) async {
+    do {
+      switch call.method {
+      case "product":
+        let product = try await loadProduct()
+        var response: [String: Any] = ["available": AppStore.canMakePayments]
+        if AppStore.canMakePayments, let product {
+          response["price"] = product.displayPrice
+        }
+        result(response)
+      case "knownEntitlement":
+        if let known = UserDefaults.standard.string(forKey: knownTransactionKey),
+           let transaction = await currentEntitlement(),
+           known == String(transaction.id) {
+          result(true)
+        } else {
+          result(false)
+        }
+      case "purchase":
+        result(try await purchase())
+      case "restore":
+        result(try await restore())
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    } catch {
+      result(FlutterError(
+        code: "STOREKIT_OPERATION_FAILED",
+        message: error.localizedDescription,
+        details: nil
+      ))
+    }
+  }
+
+  private static func loadProduct() async throws -> Product? {
+    try await Product.products(for: [productID]).first {
+      $0.id == productID && $0.type == .nonConsumable
+    }
+  }
+
+  private static func currentEntitlement() async -> StoreKit.Transaction? {
+    for await entitlement in StoreKit.Transaction.currentEntitlements {
+      if case .verified(let transaction) = entitlement, isPremium(transaction) {
+        return transaction
+      }
+    }
+    return nil
+  }
+
+  private static func isPremium(_ transaction: StoreKit.Transaction) -> Bool {
+    transaction.productID == productID
+      && transaction.productType == .nonConsumable
+      && transaction.revocationDate == nil
+  }
+
+  private static func purchase() async throws -> String {
+    guard !busy, AppStore.canMakePayments else { return "unavailable" }
+    busy = true
+    defer { busy = false }
+    if await currentEntitlement() != nil { return "owned" }
+    guard let product = try await loadProduct() else { return "unavailable" }
+
+    let startedAt = Date()
+    let outcome: Product.PurchaseResult
+    if #available(iOS 18.2, *) {
+      // Attach the sheet to the active app UI, including iPad windowed scenes.
+      guard let viewController = purchasePresenter() else { return "unavailable" }
+      outcome = try await product.purchase(confirmIn: viewController, options: [])
+    } else {
+      outcome = try await product.purchase()
+    }
+
+    switch outcome {
+    case .success(.verified(let transaction)):
+      guard isPremium(transaction) else { return "unverified" }
+      guard MatzavPremiumPurchasePolicy.isNewPurchase(
+        purchasedAt: transaction.purchaseDate,
+        originalPurchaseAt: transaction.originalPurchaseDate,
+        startedAt: startedAt
+      ) else {
+        // Leave it available to the explicit Restore action.
+        return "owned"
+      }
+      remember(transaction)
+      await transaction.finish()
+      return "purchased"
+    case .success(.unverified):
+      return "unverified"
+    case .pending:
+      return "pending"
+    case .userCancelled:
+      return "cancelled"
+    @unknown default:
+      return "unavailable"
+    }
+  }
+
+  private static func restore() async throws -> Bool {
+    guard !busy else { return false }
+    busy = true
+    defer { busy = false }
+    try await AppStore.sync()
+    guard let transaction = await currentEntitlement() else { return false }
+    remember(transaction)
+    await transaction.finish()
+    return true
+  }
+
+  private static func remember(_ transaction: StoreKit.Transaction) {
+    UserDefaults.standard.set(String(transaction.id), forKey: knownTransactionKey)
+  }
+
+  private static func purchasePresenter() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let window = scenes.filter { $0.activationState == .foregroundActive }
+      .flatMap { $0.windows }.first { $0.isKeyWindow }
+    var controller = window?.rootViewController
+    while let presented = controller?.presentedViewController {
+      controller = presented
+    }
+    return controller
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var premiumChannel: FlutterMethodChannel?
   private var automaticStatusChannel: FlutterMethodChannel?
   private var automaticStatusMonitor: MatzavAutomaticStatusMonitor?
 
@@ -109,6 +337,26 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+
+    let purchases = FlutterMethodChannel(
+      name: "com.mikron30.matzav/premium",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    premiumChannel = purchases
+    purchases.setMethodCallHandler { call, result in
+      guard #available(iOS 15.0, *) else {
+        switch call.method {
+        case "product": result(["available": false])
+        case "knownEntitlement", "restore": result(false)
+        case "purchase": result("unavailable")
+        default: result(FlutterMethodNotImplemented)
+        }
+        return
+      }
+      Task { @MainActor in
+        await MatzavPremiumStore.handle(call, result: result)
+      }
+    }
 
     let channel = FlutterMethodChannel(
       name: "com.mikron30.matzav/automatic_status",
