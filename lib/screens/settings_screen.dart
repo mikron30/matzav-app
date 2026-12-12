@@ -763,12 +763,11 @@ class _InstalledAppVersionTileState extends State<InstalledAppVersionTile> {
       future: _packageInfo,
       builder: (context, snapshot) {
         final packageInfo = snapshot.data;
-        final hasVersion = packageInfo != null && packageInfo.version.isNotEmpty;
         return Card(
           child: ListTile(
             leading: const Icon(Icons.info_outline),
             title: const Text('גרסת האפליקציה'),
-            subtitle: hasVersion
+            subtitle: packageInfo != null && packageInfo.version.isNotEmpty
                 ? SelectableText(
                     packageInfo.buildNumber.isEmpty
                         ? packageInfo.version
