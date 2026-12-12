@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 
@@ -34,15 +35,16 @@ versions = resources(command("apps", "app-store-versions", APP_ID, "--platform",
 version = only([r for r in versions if r["attributes"]["versionString"] in VERSION], "iOS version 1.0")
 reviews = [r for r in resources(command("apps", "list-review-submissions", APP_ID, "--platform", "IOS"))
     if r["attributes"]["state"] in ("UNRESOLVED_ISSUES", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW")]
-review = only(reviews, "iOS review submission")
+review = only([r for r in reviews if hashlib.sha256(r["id"].encode()).hexdigest() == "6def587d4b7bd18a982f889a8162ca763bf0367e522d8dc45f6f7bc259121366"], "approved existing iOS review submission")
 review_state = review["attributes"]["state"]
 linked_version = related(review, "appStoreVersionForReview").get("id")
 if not linked_version:
     items = resources(command("review-submissions", "items", review["id"]))
+    only(items, "item on the approved iOS review")
     ids = {related(i, "appStoreVersion").get("id") for i in items} - {None}
     if len(ids) == 1:
         linked_version = ids.pop()
-if linked_version != version["id"]:
+if linked_version is not None and linked_version != version["id"]:
     raise SystemExit("The existing review could not be matched to the exact iOS version. No changes made.")
 
 if review_state in ("WAITING_FOR_REVIEW", "IN_REVIEW"):
