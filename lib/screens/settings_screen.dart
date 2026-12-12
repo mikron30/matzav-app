@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/status_models.dart';
@@ -326,6 +327,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const InstalledAppVersionTile(),
+          const SizedBox(height: 16),
           Text(
             'מראה',
             style: Theme.of(
@@ -733,6 +736,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Shows the version of the installed package, including its store build code.
+class InstalledAppVersionTile extends StatefulWidget {
+  const InstalledAppVersionTile({super.key});
+
+  @override
+  State<InstalledAppVersionTile> createState() => _InstalledAppVersionTileState();
+}
+
+class _InstalledAppVersionTileState extends State<InstalledAppVersionTile> {
+  late final Future<PackageInfo> _packageInfo;
+
+  @override
+  void initState() {
+    super.initState();
+    _packageInfo = PackageInfo.fromPlatform();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<PackageInfo>(
+      future: _packageInfo,
+      builder: (context, snapshot) {
+        final packageInfo = snapshot.data;
+        final hasVersion = packageInfo != null && packageInfo.version.isNotEmpty;
+        return Card(
+          child: ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: const Text('גרסת האפליקציה'),
+            subtitle: hasVersion
+                ? SelectableText(
+                    packageInfo.buildNumber.isEmpty
+                        ? packageInfo.version
+                        : '${packageInfo.version}+${packageInfo.buildNumber}',
+                    textDirection: TextDirection.ltr,
+                  )
+                : Text(
+                    snapshot.connectionState == ConnectionState.done
+                        ? 'מספר הגרסה לא זמין'
+                        : 'טוען מספר גרסה…',
+                  ),
+          ),
+        );
+      },
     );
   }
 }
