@@ -36,7 +36,8 @@ def handle(cls, args):
                       data=json.dumps(body).encode() if body is not None else None)
         try:
             with urlopen(req, timeout=25) as response:
-                return json.load(response)
+                raw = response.read()
+                return json.loads(raw) if raw else {}
         except HTTPError as err:
             try:
                 codes = [e.get("code", "") for e in json.load(err).get("errors", [])]
