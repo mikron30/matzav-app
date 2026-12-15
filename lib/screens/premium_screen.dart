@@ -73,6 +73,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                 service.isLoading || service.isPending || service.isRestoring;
             final canBuy =
                 !busy &&
+                !service.storeActionInFlight &&
                 !service.isPremium &&
                 service.storeAvailable &&
                 service.productAvailable;
@@ -195,7 +196,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
                   const SizedBox(height: 10),
                 ],
                 OutlinedButton.icon(
-                  onPressed: busy ? null : _restore,
+                  onPressed: busy || service.storeActionInFlight ? null : _restore,
                   icon: const Icon(Icons.restore),
                   label: const Text('שחזור רכישה'),
                 ),

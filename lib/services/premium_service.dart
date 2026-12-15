@@ -3,32 +3,41 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 
 /// The entitlement is deliberately unknown until the store reports its status.
 /// Callers must only unlock premium behavior for [EntitlementStatus.premium].
 enum EntitlementStatus { unknown, free, premium }
 
-/// Owns the lifetime of the store purchase stream and the premium entitlement.
-///
-/// Create/access this service and call [initialize] as early as possible during
-/// application startup. The purchase stream subscription is installed
-/// synchronously in the constructor, before any store or preferences work.
+/// Owns the store connection and the Premium entitlement.
 class PremiumService extends ChangeNotifier {
-  PremiumService({InAppPurchase? inAppPurchase})
-    : _inAppPurchase = inAppPurchase ?? InAppPurchase.instance {
-    _purchaseSubscription = _inAppPurchase.purchaseStream.listen(
-      _handlePurchaseUpdates,
-      onError: _handlePurchaseStreamError,
-    );
+  PremiumService({
+    InAppPurchase? inAppPurchase,
+    Duration iosPurchaseWait = const Duration(seconds: 30),
+  })
+    : _iosPurchaseWait = iosPurchaseWait,
+      _usesStoreKit = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS {
+    if (!_usesStoreKit) {
+      _inAppPurchase = inAppPurchase ?? InAppPurchase.instance;
+      _purchaseSubscription = _inAppPurchase.purchaseStream.listen(
+        _handlePurchaseUpdates,
+        onError: _handlePurchaseStreamError,
+      );
+    }
   }
 
+  static const _storeKit = MethodChannel('com.mikron30.matzav/premium');
   static const String productId = 'matzav_premium';
 
   static final PremiumService instance = PremiumService();
 
-  final InAppPurchase _inAppPurchase;
-  late final StreamSubscription<List<PurchaseDetails>> _purchaseSubscription;
+  final bool _usesStoreKit;
+  late final InAppPurchase _inAppPurchase;
+  StreamSubscription<List<PurchaseDetails>>? _purchaseSubscription;
+  String? _iosPrice;
+  final Duration _iosPurchaseWait;
+  bool _iosPurchaseInFlight = false;
 
   EntitlementStatus _entitlementStatus = EntitlementStatus.unknown;
   ProductDetails? _productDetails;
@@ -41,7 +50,6 @@ class PremiumService extends ChangeNotifier {
   bool _automaticRestoreAttempted = false;
   bool _awaitingRestoreResult = false;
   bool _explicitPurchaseRequested = false;
-  bool _explicitRestoreRequested = false;
   String? _errorMessage;
   String? _applicationUserName;
   Future<void>? _initialization;
@@ -53,9 +61,11 @@ class PremiumService extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isPending => _isPurchasePending;
   bool get isRestoring => _isRestoring;
+  bool get storeActionInFlight => _iosPurchaseInFlight;
   bool get isInitialized => _isInitialized;
-  bool get productAvailable => _productDetails != null;
-  String? get price => _productDetails?.price;
+  bool get productAvailable =>
+      _usesStoreKit ? _iosPrice != null : _productDetails != null;
+  String? get price => _usesStoreKit ? _iosPrice : _productDetails?.price;
   String? get errorMessage => _errorMessage;
 
   /// Returns an opaque, stable value suitable for PurchaseParam's
@@ -79,6 +89,15 @@ class PremiumService extends ChangeNotifier {
   }
 
   Future<void> _initialize() async {
+    if (_usesStoreKit) {
+      try {
+        if (await _storeKit.invokeMethod<bool>('knownEntitlement') == true) {
+          _grantPremium();
+        }
+      } on PlatformException {
+        // Fail closed. Explicit restore is available if StoreKit recovers.
+      }
+    }
     await refreshStore();
     // Keep ads disabled while an Android restore result is still on its way.
     // If the store cannot perform that check, use the free entitlement so the
@@ -98,6 +117,19 @@ class PremiumService extends ChangeNotifier {
     _notifyListeners();
 
     try {
+      if (_usesStoreKit) {
+        _iosPrice = null;
+        _storeAvailable = false;
+        final product = await _storeKit.invokeMapMethod<String, Object?>(
+          'product',
+        );
+        _storeAvailable = product?['available'] == true;
+        _iosPrice = product?['price'] as String?;
+        if (_iosPrice == null) {
+          _errorMessage = 'מוצר הפרימיום אינו זמין כרגע בחנות.';
+        }
+        return;
+      }
       _storeAvailable = await _inAppPurchase.isAvailable();
       if (!_storeAvailable) {
         _productDetails = null;
@@ -150,6 +182,7 @@ class PremiumService extends ChangeNotifier {
     _configureApplicationUserName(uid: uid, hashedUid: hashedUid);
 
     if (isPremium || _isPurchasePending || _isRestoring) return false;
+    if (_usesStoreKit) return _buyWithStoreKit();
     final product = _productDetails;
     if (!_storeAvailable || product == null) {
       _errorMessage = 'מוצר הפרימיום אינו זמין כרגע.';
@@ -185,24 +218,84 @@ class PremiumService extends ChangeNotifier {
     }
   }
 
+  Future<bool> _buyWithStoreKit() async {
+    if (!_storeAvailable || _iosPrice == null) {
+      _errorMessage = 'מוצר הפרימיום אינו זמין כרגע.';
+      _notifyListeners();
+      return false;
+    }
+    if (_iosPurchaseInFlight) return false;
+    _errorMessage = null;
+    _iosPurchaseInFlight = true;
+    _isPurchasePending = true;
+    _notifyListeners();
+
+    // A Dart timeout does not cancel StoreKit. Keep the native operation
+    // exclusive, and still handle a verified completion if it arrives later.
+    return _completeStoreKitPurchase().timeout(
+      _iosPurchaseWait,
+      onTimeout: () {
+        _isPurchasePending = false;
+        _errorMessage =
+            'החנות מתעכבת. אם לא נפתח חלון הרכישה, סגור ופתח מחדש את האפליקציה לפני ניסיון נוסף.';
+        _notifyListeners();
+        return false;
+      },
+    );
+  }
+
+  Future<bool> _completeStoreKitPurchase() async {
+    try {
+      final outcome = await _storeKit.invokeMethod<String>('purchase');
+      _errorMessage = null;
+      switch (outcome) {
+        case 'purchased':
+          _grantPremium();
+          return true;
+        case 'owned':
+          _errorMessage = 'יש רכישה קודמת בחשבון Apple. בחר בשחזור רכישה.';
+        case 'pending':
+          _errorMessage = 'הרכישה ממתינה לאישור. לאחר האישור בחר בשחזור רכישה.';
+        case 'cancelled':
+          break;
+        default:
+          _errorMessage = 'לא ניתן לאמת רכישה חדשה. הפרימיום לא הופעל.';
+      }
+      return false;
+    } catch (_) {
+      _errorMessage = 'לא ניתן להשלים את הרכישה בחנות Apple.';
+      return false;
+    } finally {
+      _iosPurchaseInFlight = false;
+      _isPurchasePending = false;
+      _notifyListeners();
+    }
+  }
+
   /// Requests restoration of this permanent purchase from the store.
   Future<void> restorePurchases({String? uid, String? hashedUid}) async {
     _configureApplicationUserName(uid: uid, hashedUid: hashedUid);
-    if (_isRestoring || _isPurchasePending) return;
+    if (_isRestoring || _isPurchasePending || _iosPurchaseInFlight) return;
 
     _isRestoring = true;
-    _awaitingRestoreResult = true;
-    _explicitRestoreRequested =
-        defaultTargetPlatform == TargetPlatform.iOS ? true : _explicitRestoreRequested;
+    _awaitingRestoreResult = !_usesStoreKit;
     _errorMessage = null;
     _notifyListeners();
     try {
-      await _inAppPurchase.restorePurchases(
-        applicationUserName: _applicationUserName,
-      );
+      if (_usesStoreKit) {
+        if (await _storeKit.invokeMethod<bool>('restore') == true) {
+          _grantPremium();
+        } else {
+          _setFreeEntitlement();
+          _errorMessage = 'לא נמצאה רכישת פרימיום בחשבון Apple.';
+        }
+      } else {
+        await _inAppPurchase.restorePurchases(
+          applicationUserName: _applicationUserName,
+        );
+      }
     } catch (error) {
       _awaitingRestoreResult = false;
-      _explicitRestoreRequested = false;
       _errorMessage = 'לא ניתן לשחזר רכישות: $error';
     } finally {
       _isRestoring = false;
@@ -224,7 +317,6 @@ class PremiumService extends ChangeNotifier {
     if (premiumPurchases.isEmpty) {
       if (_awaitingRestoreResult) {
         _awaitingRestoreResult = false;
-        _explicitRestoreRequested = false;
         _setFreeEntitlement();
         _notifyListeners();
       }
@@ -244,23 +336,6 @@ class PremiumService extends ChangeNotifier {
           continue;
 
         case PurchaseStatus.purchased:
-          final allowPurchasedEntitlement =
-              defaultTargetPlatform != TargetPlatform.iOS ||
-              _explicitPurchaseRequested;
-
-          if (!allowPurchasedEntitlement) {
-            // StoreKit can replay an unfinished sandbox transaction when the
-            // observer attaches at app launch. Completing that transaction is
-            // fine, but silently granting premium would make App Review see
-            // Premium activate without any purchase UI.
-            if (purchase.pendingCompletePurchase) {
-              try {
-                await _inAppPurchase.completePurchase(purchase);
-              } catch (_) {}
-            }
-            continue;
-          }
-
           final verified = _verifyPurchaseForMvp(purchase);
           if (!verified) {
             _errorMessage = 'לא ניתן לאמת את רכישת הפרימיום.';
@@ -284,19 +359,6 @@ class PremiumService extends ChangeNotifier {
           continue;
 
         case PurchaseStatus.restored:
-          final allowRestoreEntitlement =
-              defaultTargetPlatform != TargetPlatform.iOS ||
-              _explicitRestoreRequested;
-
-          if (!allowRestoreEntitlement) {
-            if (purchase.pendingCompletePurchase) {
-              try {
-                await _inAppPurchase.completePurchase(purchase);
-              } catch (_) {}
-            }
-            continue;
-          }
-
           final verified = _verifyPurchaseForMvp(purchase);
           if (!verified) {
             _errorMessage = 'לא ניתן לאמת את רכישת הפרימיום.';
@@ -315,16 +377,12 @@ class PremiumService extends ChangeNotifier {
 
           _errorMessage = null;
           _grantPremium();
-          _explicitRestoreRequested = false;
           _awaitingRestoreResult = false;
           continue;
 
         case PurchaseStatus.error:
           _explicitPurchaseRequested = false;
-          if (_explicitRestoreRequested) {
-            _explicitRestoreRequested = false;
-            _awaitingRestoreResult = false;
-          }
+          _awaitingRestoreResult = false;
           _errorMessage =
               purchase.error?.message ?? 'אירעה שגיאה במהלך הרכישה.';
           continue;
@@ -374,7 +432,6 @@ class PremiumService extends ChangeNotifier {
   void _handlePurchaseStreamError(Object error, StackTrace stackTrace) {
     _isPurchasePending = false;
     _explicitPurchaseRequested = false;
-    _explicitRestoreRequested = false;
     _awaitingRestoreResult = false;
     _errorMessage = 'לא ניתן לקבל עדכון רכישה מהחנות: $error';
     _notifyListeners();
@@ -387,7 +444,7 @@ class PremiumService extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
-    unawaited(_purchaseSubscription.cancel());
+    unawaited(_purchaseSubscription?.cancel());
     super.dispose();
   }
 }
