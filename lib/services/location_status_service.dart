@@ -143,17 +143,23 @@ class LocationStatusService {
         if (_zonesEnabled) 'אזורים',
         if (_awayEnabled) 'בית/לא בבית',
       ];
+      // Native Activity Recognition handles vehicle ENTER/EXIT separately.
+      // The Flutter stream only needs periodic location evidence for zones,
+      // GPS fallback and stale-driving recovery; continuous 5-second high
+      // accuracy GPS caused unnecessary battery drain while stationary.
       settings = AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 5,
-        intervalDuration: const Duration(seconds: 5),
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 20,
+        intervalDuration: const Duration(seconds: 20),
         foregroundNotificationConfig: ForegroundNotificationConfig(
           notificationTitle: 'Matzav – זיהוי מיקום פעיל',
           notificationText:
               'זיהוי פעיל: ${activeParts.join(' + ')}. Matzav משתמשת ב־GPS לעדכון הסטטוס.',
           notificationChannelName: 'זיהוי מיקום אוטומטי',
           setOngoing: true,
-          enableWakeLock: true,
+          // Allow Android to suspend the CPU between location events.
+          // WorkManager and native activity transitions are independent.
+          enableWakeLock: false,
           enableWifiLock: false,
         ),
       );
