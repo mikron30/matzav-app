@@ -44,7 +44,7 @@ final class RunnerTests: XCTestCase {
   // This uses Apple's local StoreKit test environment, not a live App Store
   // sandbox account. It exercises the exact production entitlement reader and
   // verified-result processing against real simulated StoreKit transactions.
-  @available(iOS 15.0, *)
+  @available(iOS 17.0, *)
   @MainActor
   func testStoreKitPremiumEntitlementLifecycle() async throws {
     let configuration = try XCTUnwrap(
@@ -61,12 +61,20 @@ final class RunnerTests: XCTestCase {
     let products = try await Product.products(for: [MatzavPremiumStore.productID])
     let product = try XCTUnwrap(products.first)
     XCTAssertEqual(product.type, .nonConsumable)
+    // Deliberately different from the App Store's $4.99 price. Do not
+    // attempt a purchase if this simulator is using the live sandbox.
+    guard product.price == Decimal(string: "1.23") else {
+      XCTFail("StoreKit is not using the dedicated local test configuration")
+      return
+    }
     let startedAt = Date()
     // A headless XCTest runner has no purchase confirmation scene; calling
     // Product.purchase() here stalled waiting for UI. Create the real local
     // test transaction through SKTestSession, then independently require
     // StoreKit's verified current entitlement before exercising production code.
-    try session.buyProduct(productIdentifier: product.id)
+    let simulated = try await session.buyProduct(identifier: product.id)
+    XCTAssertEqual(simulated.environment, .xcode)
+    XCTAssertEqual(simulated.productID, product.id)
     var verifiedTransaction: StoreKit.Transaction?
     for _ in 0..<30 {
       for await result in StoreKit.Transaction.currentEntitlements {
@@ -81,6 +89,8 @@ final class RunnerTests: XCTestCase {
     }
     let transaction = try XCTUnwrap(verifiedTransaction,
       "A fresh local StoreKit purchase must yield a verified entitlement")
+    XCTAssertEqual(transaction.environment, .xcode)
+    XCTAssertEqual(transaction.id, simulated.id)
     let purchased = await MatzavPremiumStore.processVerifiedPurchase(
       transaction, startedAt: startedAt
     )
