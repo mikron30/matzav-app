@@ -1,5 +1,5 @@
 workflows:
-  ios-production:
+  ios-production: &ios_production
     name: Matzav iOS production
     max_build_duration: 60
     integrations:
@@ -15,21 +15,25 @@ workflows:
       xcode: latest
 
     scripts:
-      - name: Validate Firebase configuration
+      - &validate_firebase
+        name: Validate Firebase configuration
         script: |
           test -f ios/Runner/GoogleService-Info.plist
           test -f lib/firebase_options.dart
           /usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' ios/Runner/GoogleService-Info.plist | grep -Fx "$BUNDLE_ID"
 
-      - name: Install Flutter dependencies
+      - &flutter_deps
+        name: Install Flutter dependencies
         script: flutter pub get
 
-      - name: Prepare iOS project
+      - &prepare_ios
+        name: Prepare iOS project
         script: |
           chmod +x scripts/prepare_ios_ci.sh
           ./scripts/prepare_ios_ci.sh
 
-      - name: Test Flutter regression and Premium flow
+      - &flutter_tests
+        name: Test Flutter regression and Premium flow
         script: flutter test
 
       - name: Run iOS RunnerTests on an iPad simulator
@@ -48,11 +52,13 @@ workflows:
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -maximum-test-execution-time-allowance 180 CODE_SIGNING_ALLOWED=NO
 
-      - name: Set up iOS code signing
+      - &code_signing
+        name: Set up iOS code signing
         script: |
           xcode-project use-profiles
 
-      - name: Build IPA
+      - &build_ipa
+        name: Build IPA
         script: |
           set -e
           LATEST_BUILD_NUMBER="$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID")"
@@ -72,6 +78,39 @@ workflows:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
 
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
+
+
+  # Internal TestFlight candidate only. Miki authorized device testing because
+  # Codemagic's headless simulator cannot activate the local StoreKit environment.
+  # The production workflow above continues to require ALL native tests.
+  ios-testflight-candidate:
+    <<: *ios_production
+    name: Matzav iOS TestFlight candidate
+    scripts:
+      - *validate_firebase
+      - *flutter_deps
+      - *prepare_ios
+      - *flutter_tests
+      - name: Run five native regression tests (StoreKit lifecycle requires device)
+        script: |
+          set -euo pipefail
+          echo "StoreKit lifecycle NOT validated; physical TestFlight verification required before App Review."
+          SIMULATOR_ID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPad")]; print(next((d["udid"] for d in devices if "iPad Air 11-inch" in d["name"]), devices[0]["udid"] if devices else ""))')"
+          test -n "$SIMULATOR_ID"
+          flutter build ios --simulator --debug
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -parallel-testing-enabled NO -only-testing:RunnerTests \
+            -skip-testing:RunnerTests/RunnerTests/testStoreKitPremiumEntitlementLifecycle \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 180 CODE_SIGNING_ALLOWED=NO
+      - *code_signing
+      - *build_ipa
     publishing:
       app_store_connect:
         auth: integration
