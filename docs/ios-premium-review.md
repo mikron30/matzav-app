@@ -34,8 +34,9 @@ in Apple's sandbox (not with a real charge):
 
 Codemagic runs the Flutter tests and the iPad simulator RunnerTests before
 building and uploading. The new RunnerTests use a test-only StoreKit local
-configuration to exercise a fresh verified purchase, subsequent current
-entitlement, previous-transaction recovery, and refund/revocation. Flutter
+configuration to create a fresh test transaction through SKTestSession (without
+a headless confirmation sheet), require verified current entitlement, exercise
+previous-transaction recovery, and refund/revocation. Flutter
 widget tests cover clean and previously entitled paywalls, cancellation, restore
 and no-entitlement outcomes. These tests do not verify the live App Store
 sandbox or account configuration.

@@ -62,11 +62,25 @@ final class RunnerTests: XCTestCase {
     let product = try XCTUnwrap(products.first)
     XCTAssertEqual(product.type, .nonConsumable)
     let startedAt = Date()
-    let purchaseResult = try await product.purchase()
-    guard case .success(.verified(let transaction)) = purchaseResult else {
-      XCTFail("A fresh simulated purchase must return a verified transaction")
-      return
+    // A headless XCTest runner has no purchase confirmation scene; calling
+    // Product.purchase() here stalled waiting for UI. Create the real local
+    // test transaction through SKTestSession, then independently require
+    // StoreKit's verified current entitlement before exercising production code.
+    try session.buyProduct(productIdentifier: product.id)
+    var verifiedTransaction: StoreKit.Transaction?
+    for _ in 0..<30 {
+      for await result in StoreKit.Transaction.currentEntitlements {
+        if case .verified(let transaction) = result,
+           transaction.productID == product.id, transaction.revocationDate == nil {
+          verifiedTransaction = transaction
+          break
+        }
+      }
+      if verifiedTransaction != nil { break }
+      try await Task.sleep(nanoseconds: 200_000_000)
     }
+    let transaction = try XCTUnwrap(verifiedTransaction,
+      "A fresh local StoreKit purchase must yield a verified entitlement")
     let purchased = await MatzavPremiumStore.processVerifiedPurchase(
       transaction, startedAt: startedAt
     )
