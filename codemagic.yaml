@@ -29,8 +29,8 @@ workflows:
           chmod +x scripts/prepare_ios_ci.sh
           ./scripts/prepare_ios_ci.sh
 
-      - name: Test Premium Flutter flow
-        script: flutter test test/ios_premium_purchase_test.dart
+      - name: Test Flutter regression and Premium flow
+        script: flutter test
 
       - name: Run iOS RunnerTests on an iPad simulator
         script: |

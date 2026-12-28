@@ -13,7 +13,7 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late List<String> calls;
-  late bool knownEntitlement;
+  late bool currentEntitlement;
   late bool restoreEntitlement;
   late bool productAvailable;
   late FutureOr<String> Function() purchase;
@@ -30,15 +30,15 @@ void main() {
 
   setUp(() {
     calls = <String>[];
-    knownEntitlement = false;
+    currentEntitlement = false;
     restoreEntitlement = false;
     productAvailable = true;
     purchase = () => 'cancelled';
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       switch (call.method) {
-        case 'knownEntitlement':
-          return knownEntitlement;
+        case 'currentEntitlement':
+          return currentEntitlement;
         case 'product':
           return <String, Object?>{
             'available': true,
@@ -58,25 +58,82 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
   });
 
-  test(
-    'existing ownership cannot grant Premium through Buy; Restore can',
-    () async {
-      purchase = () => 'owned';
-      restoreEntitlement = true;
-      final service = iosService();
-      addTearDown(service.dispose);
-      await service.initialize();
-      expect(calls, ['knownEntitlement', 'product']);
-      expect(service.isPremium, isFalse);
-      expect(await service.buyPremium(), isFalse);
-      expect(service.isPremium, isFalse);
-      expect(service.errorMessage, contains('שחזור'));
-      await service.restorePurchases();
-      expect(service.isPremium, isTrue);
-    },
-  );
+  test('existing ownership is verified without a purchase or restore request',
+      () async {
+    currentEntitlement = true;
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    expect(calls, ['currentEntitlement']);
+    expect(service.isPremium, isTrue);
+    expect(await service.buyPremium(), isFalse);
+    expect(service.errorMessage, isNull);
+    expect(calls, isNot(contains('purchase')));
+    expect(calls, isNot(contains('restore')));
+  });
 
-  for (final outcome in ['cancelled', 'pending', 'unverified', 'unavailable']) {
+  test('a verified previous purchase from Buy restores access, not an error',
+      () async {
+    purchase = () => 'restored';
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    expect(service.isPremium, isFalse);
+    expect(await service.buyPremium(), isTrue);
+    expect(service.isPremium, isTrue);
+    expect(service.errorMessage, isNull);
+    expect(calls, ['currentEntitlement', 'product', 'purchase']);
+  });
+
+  test('reopening the paywall rechecks store ownership', () async {
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    expect(service.isPremium, isFalse);
+    currentEntitlement = true;
+    await service.preparePaywall();
+    expect(service.isPremium, isTrue);
+    currentEntitlement = false;
+    await service.preparePaywall();
+    expect(service.isPremium, isFalse);
+    expect(service.productAvailable, isTrue);
+  });
+
+  test('explicit restore verifies ownership and declines absent entitlement',
+      () async {
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    await service.restorePurchases();
+    expect(service.isPremium, isFalse);
+    expect(service.errorMessage, contains('לא נמצאה'));
+    restoreEntitlement = true;
+    await service.restorePurchases();
+    expect(service.isPremium, isTrue);
+    expect(service.errorMessage, isNull);
+  });
+
+  test('entitlement lookup failure does not unlock Premium or block Buy',
+      () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'currentEntitlement') {
+        throw PlatformException(code: 'STOREKIT_OPERATION_FAILED');
+      }
+      if (call.method == 'product') {
+        return <String, Object?>{'available': true, 'price': '₪9.90'};
+      }
+      return 'cancelled';
+    });
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    expect(service.isPremium, isFalse);
+    expect(service.productAvailable, isTrue);
+    expect(await service.buyPremium(), isFalse);
+    expect(service.isPremium, isFalse);
+  });
+
+  for (final outcome in ['cancelled', 'pending', 'unverified', 'unavailable', 'owned']) {
     test('$outcome does not grant Premium or leave purchase busy', () async {
       purchase = () => outcome;
       final service = iosService();
@@ -122,17 +179,21 @@ void main() {
     expect(service.isPremium, isFalse);
   });
 
-  test(
-    'a previously confirmed and reverified purchase survives launch',
-    () async {
-      knownEntitlement = true;
-      final service = iosService();
-      addTearDown(service.dispose);
-      await service.initialize();
-      expect(service.isPremium, isTrue);
-      expect(calls, ['knownEntitlement', 'product']);
-    },
-  );
+  testWidgets('already owned paywall shows active Premium without Buy or error', (
+    tester,
+  ) async {
+    currentEntitlement = true;
+    final service = iosService();
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: PremiumScreen(premiumService: service)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('הפרימיום שלך פעיל'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(find.text('לא ניתן להשלים את הפעולה'), findsNothing);
+    expect(calls, ['currentEntitlement']);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 
   testWidgets('tapping Buy waits for StoreKit before showing Premium', (
     tester,

@@ -178,7 +178,8 @@ private final class MatzavAutomaticStatusMonitor: NSObject, CXCallObserverDelega
 }
 
 // The iOS buy button uses the result of its own StoreKit purchase call.
-// A restored or replayed transaction must never complete a Buy action.
+// Distinguish a new purchase from a previously owned entitlement. A prior
+// transaction may restore access, but only if StoreKit verifies current ownership.
 enum MatzavPremiumPurchasePolicy {
   static func isNewPurchase(
     purchasedAt: Date,
@@ -194,9 +195,8 @@ enum MatzavPremiumPurchasePolicy {
 
 @available(iOS 15.0, *)
 @MainActor
-private enum MatzavPremiumStore {
+enum MatzavPremiumStore {
   static let productID = "matzav_premium"
-  private static let knownTransactionKey = "matzav.verifiedPremiumTransaction"
   private static var busy = false
   private static var cachedProduct: Product?
   private static let log = Logger(subsystem: "com.mikron30.matzav", category: "PremiumStore")
@@ -212,14 +212,10 @@ private enum MatzavPremiumStore {
           response["price"] = product.displayPrice
         }
         result(response)
-      case "knownEntitlement":
-        if let known = UserDefaults.standard.string(forKey: knownTransactionKey),
-           let transaction = await currentEntitlement(),
-           known == String(transaction.id) {
-          result(true)
-        } else {
-          result(false)
-        }
+      case "currentEntitlement":
+        // StoreKit is the source of truth, even on a clean installation.
+        // No local purchase marker or automatic AppStore.sync() is required.
+        result(await hasVerifiedEntitlement())
       case "purchase":
         result(try await purchase())
       case "restore":
@@ -251,6 +247,10 @@ private enum MatzavPremiumStore {
     return nil
   }
 
+  static func hasVerifiedEntitlement() async -> Bool {
+    await currentEntitlement() != nil
+  }
+
   private static func isPremium(_ transaction: StoreKit.Transaction) -> Bool {
     transaction.productID == productID
       && transaction.productType == .nonConsumable
@@ -279,18 +279,7 @@ private enum MatzavPremiumStore {
     log.notice("StoreKit returned a Premium purchase result")
     switch outcome {
     case .success(.verified(let transaction)):
-      guard isPremium(transaction) else { return "unverified" }
-      guard MatzavPremiumPurchasePolicy.isNewPurchase(
-        purchasedAt: transaction.purchaseDate,
-        originalPurchaseAt: transaction.originalPurchaseDate,
-        startedAt: startedAt
-      ) else {
-        // Leave it available to the explicit Restore action.
-        return "owned"
-      }
-      remember(transaction)
-      await transaction.finish()
-      return "purchased"
+      return await processVerifiedPurchase(transaction, startedAt: startedAt)
     case .success(.unverified):
       return "unverified"
     case .pending:
@@ -302,19 +291,36 @@ private enum MatzavPremiumStore {
     }
   }
 
+  // Called only for a StoreKit .verified purchase result. Older receipts are
+  // not new payments; re-check actual entitlement rather than reporting an error
+  // or trusting a stale purchase date. This also handles an account that becomes
+  // entitled between rendering the paywall and tapping Buy.
+  static func processVerifiedPurchase(
+    _ transaction: StoreKit.Transaction,
+    startedAt: Date
+  ) async -> String {
+    guard isPremium(transaction) else { return "unverified" }
+    if MatzavPremiumPurchasePolicy.isNewPurchase(
+      purchasedAt: transaction.purchaseDate,
+      originalPurchaseAt: transaction.originalPurchaseDate,
+      startedAt: startedAt
+    ) {
+      await transaction.finish()
+      return "purchased"
+    }
+    guard await hasVerifiedEntitlement() else { return "unverified" }
+    await transaction.finish()
+    return "restored"
+  }
+
   private static func restore() async throws -> Bool {
     guard !busy else { return false }
     busy = true
     defer { busy = false }
     try await AppStore.sync()
     guard let transaction = await currentEntitlement() else { return false }
-    remember(transaction)
     await transaction.finish()
     return true
-  }
-
-  private static func remember(_ transaction: StoreKit.Transaction) {
-    UserDefaults.standard.set(String(transaction.id), forKey: knownTransactionKey)
   }
 
   private static func purchasePresenter() -> UIViewController? {
@@ -354,7 +360,7 @@ private enum MatzavPremiumStore {
       guard #available(iOS 15.0, *) else {
         switch call.method {
         case "product": result(["available": false])
-        case "knownEntitlement", "restore": result(false)
+        case "currentEntitlement", "restore": result(false)
         case "purchase": result("unavailable")
         default: result(FlutterMethodNotImplemented)
         }

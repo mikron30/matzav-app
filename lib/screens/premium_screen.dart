@@ -30,7 +30,14 @@ class _PremiumScreenState extends State<PremiumScreen> {
     super.initState();
     _premiumService = widget.premiumService ?? PremiumService.instance;
     unawaited(
-      _premiumService.initialize(uid: widget.uid, hashedUid: widget.hashedUid),
+      // An already initialized service may notify other mounted screens.
+      // Let this screen finish its first build before starting the refresh.
+      Future<void>.microtask(
+        () => _premiumService.preparePaywall(
+          uid: widget.uid,
+          hashedUid: widget.hashedUid,
+        ),
+      ),
     );
   }
 
@@ -200,7 +207,9 @@ class _PremiumScreenState extends State<PremiumScreen> {
                   icon: const Icon(Icons.restore),
                   label: const Text('שחזור רכישה'),
                 ),
-                if (!service.storeAvailable && !service.isLoading) ...[
+                if (!service.isPremium &&
+                    !service.storeAvailable &&
+                    !service.isLoading) ...[
                   const SizedBox(height: 10),
                   TextButton.icon(
                     onPressed: service.refreshStore,

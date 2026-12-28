@@ -1,4 +1,6 @@
 import XCTest
+import StoreKit
+import StoreKitTest
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
@@ -27,7 +29,7 @@ final class RunnerTests: XCTestCase {
     ))
   }
 
-  func testReplayedOrRestoredPurchaseCannotCompleteBuy() {
+  func testReplayedOrRestoredPurchaseIsNotNewPayment() {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     let old = start.addingTimeInterval(-60)
     let now = start.addingTimeInterval(1)
@@ -37,5 +39,66 @@ final class RunnerTests: XCTestCase {
     XCTAssertFalse(MatzavPremiumPurchasePolicy.isNewPurchase(
       purchasedAt: now, originalPurchaseAt: old, startedAt: start
     ))
+  }
+
+  // This uses Apple's local StoreKit test environment, not a live App Store
+  // sandbox account. It exercises the exact production entitlement reader and
+  // verified-result processing against real simulated StoreKit transactions.
+  @available(iOS 15.0, *)
+  @MainActor
+  func testStoreKitPremiumEntitlementLifecycle() async throws {
+    let configuration = try XCTUnwrap(
+      Bundle(for: type(of: self)).url(forResource: "Premium", withExtension: "storekit")
+    )
+    let session = try SKTestSession(contentsOf: configuration)
+    session.resetToDefaultState()
+    session.disableDialogs = true
+    session.clearTransactions()
+    defer { session.clearTransactions() }
+
+    let initiallyOwned = await MatzavPremiumStore.hasVerifiedEntitlement()
+    XCTAssertFalse(initiallyOwned)
+    let products = try await Product.products(for: [MatzavPremiumStore.productID])
+    let product = try XCTUnwrap(products.first)
+    XCTAssertEqual(product.type, .nonConsumable)
+    let startedAt = Date()
+    let purchaseResult = try await product.purchase()
+    guard case .success(.verified(let transaction)) = purchaseResult else {
+      XCTFail("A fresh simulated purchase must return a verified transaction")
+      return
+    }
+    let purchased = await MatzavPremiumStore.processVerifiedPurchase(
+      transaction, startedAt: startedAt
+    )
+    XCTAssertEqual(purchased, "purchased")
+    let owned = await MatzavPremiumStore.hasVerifiedEntitlement()
+    XCTAssertTrue(owned)
+
+    // Recreate the prior-purchase result from App Review. Current entitlement
+    // allows access, but this old transaction is not a second charge.
+    let later = transaction.purchaseDate.addingTimeInterval(60)
+    let restored = await MatzavPremiumStore.processVerifiedPurchase(
+      transaction, startedAt: later
+    )
+    XCTAssertEqual(restored, "restored")
+    XCTAssertEqual(session.allTransactions().count, 1)
+
+    let testTransaction = try XCTUnwrap(session.allTransactions().first)
+    try session.refundTransaction(identifier: testTransaction.identifier)
+    // StoreKit delivers revocation asynchronously; allow a short propagation
+    // interval without hiding a persistent incorrect entitlement.
+    var revoked = false
+    for _ in 0..<30 {
+      if !(await MatzavPremiumStore.hasVerifiedEntitlement()) {
+        revoked = true
+        break
+      }
+      try await Task.sleep(nanoseconds: 200_000_000)
+    }
+    XCTAssertTrue(revoked, "Refunded Premium must no longer be entitled")
+    let stale = await MatzavPremiumStore.processVerifiedPurchase(
+      transaction, startedAt: later
+    )
+    XCTAssertEqual(stale, "unverified")
   }
 }
