@@ -113,6 +113,42 @@ void main() {
     expect(service.errorMessage, isNull);
   });
 
+  test('restore StoreKit error is readable and never activates Premium', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'currentEntitlement') return false;
+      if (call.method == 'product') {
+        return <String, Object?>{'available': true, 'price': '₪9.90'};
+      }
+      if (call.method == 'restore') {
+        throw PlatformException(
+          code: 'STOREKIT_OPERATION_FAILED',
+          message: 'Unable to Complete Request',
+        );
+      }
+      return 'cancelled';
+    });
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    await service.restorePurchases();
+    expect(service.isPremium, isFalse);
+    expect(service.errorMessage, contains('נסה שוב'));
+    expect(service.errorMessage, isNot(contains('PlatformException')));
+    expect(service.isRestoring, isFalse);
+  });
+
+  test('already verified Premium stays active on successful Restore', () async {
+    currentEntitlement = true;
+    restoreEntitlement = true;
+    final service = iosService();
+    addTearDown(service.dispose);
+    await service.initialize();
+    await service.restorePurchases();
+    expect(calls, ['currentEntitlement', 'restore']);
+    expect(service.isPremium, isTrue);
+    expect(service.errorMessage, isNull);
+  });
+
   test('entitlement lookup failure does not unlock Premium or block Buy',
       () async {
     messenger.setMockMethodCallHandler(channel, (call) async {

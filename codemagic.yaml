@@ -96,7 +96,7 @@ workflows:
       - *flutter_deps
       - *prepare_ios
       - *flutter_tests
-      - name: Run five native regression tests (StoreKit lifecycle requires device)
+      - name: Run ten native regression tests (StoreKit lifecycle requires device)
         script: |
           set -euo pipefail
           echo "StoreKit lifecycle NOT validated; physical TestFlight verification required before App Review."

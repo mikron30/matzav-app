@@ -41,6 +41,62 @@ final class RunnerTests: XCTestCase {
     ))
   }
 
+  @MainActor
+  func testRestoreExistingVerifiedEntitlementSkipsSync() async throws {
+    var syncCalls = 0
+    let result = try await MatzavPremiumRestorePolicy.resolve(
+      findVerified: { "verified" },
+      sync: { syncCalls += 1; throw NSError(domain: "StoreKit", code: 1) }
+    )
+    XCTAssertEqual(result, "verified")
+    XCTAssertEqual(syncCalls, 0)
+  }
+
+  @MainActor
+  func testRestoreMissingEntitlementAfterSuccessfulSyncStaysFree() async throws {
+    var syncCalls = 0
+    let result: String? = try await MatzavPremiumRestorePolicy.resolve(
+      findVerified: { nil }, sync: { syncCalls += 1 }
+    )
+    XCTAssertNil(result)
+    XCTAssertEqual(syncCalls, 1)
+  }
+
+  @MainActor
+  func testRestoreObtainsVerifiedEntitlementAfterSync() async throws {
+    var synced = false
+    let result = try await MatzavPremiumRestorePolicy.resolve(
+      findVerified: { synced ? "verified" : nil },
+      sync: { synced = true }
+    )
+    XCTAssertEqual(result, "verified")
+  }
+
+  @MainActor
+  func testRestoreSyncErrorRechecksVerifiedEntitlement() async throws {
+    var synced = false
+    let result = try await MatzavPremiumRestorePolicy.resolve(
+      findVerified: { synced ? "verified" : nil },
+      sync: { synced = true; throw NSError(domain: "StoreKit", code: 1) }
+    )
+    XCTAssertEqual(result, "verified")
+  }
+
+  @MainActor
+  func testRestoreSyncErrorWithoutEntitlementNeverGrantsAccess() async {
+    var checks = 0
+    do {
+      let _: String? = try await MatzavPremiumRestorePolicy.resolve(
+        findVerified: { checks += 1; return nil },
+        sync: { throw NSError(domain: "StoreKit", code: 1) }
+      )
+      XCTFail("A sync error without verified ownership must remain an error")
+    } catch {
+      XCTAssertEqual((error as NSError).domain, "StoreKit")
+    }
+    XCTAssertEqual(checks, 2)
+  }
+
   // This uses Apple's local StoreKit test environment, not a live App Store
   // sandbox account. It exercises the exact production entitlement reader and
   // verified-result processing against real simulated StoreKit transactions.

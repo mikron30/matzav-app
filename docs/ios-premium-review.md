@@ -9,8 +9,10 @@ entitlement before showing Buy, independently of app installation or a local
 marker. Existing valid ownership shows Premium active, without initiating a new
 payment. If a Buy request returns an older verified transaction, current
 entitlement is checked again before restoring access. No unverified, revoked,
-pending, or cancelled transaction grants access. Restore remains an explicit
-action that calls AppStore.sync(). Android is unchanged.
+pending, or cancelled transaction grants access. Restore checks verified current ownership first. When missing, explicit Restore
+requests AppStore.sync(), then verifies current entitlement. If sync throws,
+recheck independently verified entitlement; never activate from the error.
+An unowned user sees a readable retry message on StoreKit failure. Android is unchanged.
 
 Before resubmitting, confirm the Paid Apps Agreement is active and
 `matzav_premium` is configured as the non-consumable for the same app

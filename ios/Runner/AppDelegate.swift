@@ -193,6 +193,26 @@ enum MatzavPremiumPurchasePolicy {
   }
 }
 
+// Restore succeeds only from an independently verified current entitlement.
+// Avoid a redundant authentication/StoreKit sync when ownership is already
+// established. If a sync fails, recheck StoreKit before propagating the error.
+@MainActor
+enum MatzavPremiumRestorePolicy {
+  static func resolve<Entitlement>(
+    findVerified: () async -> Entitlement?,
+    sync: () async throws -> Void
+  ) async throws -> Entitlement? {
+    if let verified = await findVerified() { return verified }
+    do {
+      try await sync()
+    } catch {
+      if let verified = await findVerified() { return verified }
+      throw error
+    }
+    return await findVerified()
+  }
+}
+
 @available(iOS 15.0, *)
 @MainActor
 enum MatzavPremiumStore {
@@ -317,8 +337,10 @@ enum MatzavPremiumStore {
     guard !busy else { return false }
     busy = true
     defer { busy = false }
-    try await AppStore.sync()
-    guard let transaction = await currentEntitlement() else { return false }
+    guard let transaction = try await MatzavPremiumRestorePolicy.resolve(
+      findVerified: { await Self.currentEntitlement() },
+      sync: { try await AppStore.sync() }
+    ) else { return false }
     await transaction.finish()
     return true
   }

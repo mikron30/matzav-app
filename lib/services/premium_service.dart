@@ -332,7 +332,13 @@ class PremiumService extends ChangeNotifier {
       }
     } catch (error) {
       _awaitingRestoreResult = false;
-      _errorMessage = 'לא ניתן לשחזר רכישות: $error';
+      if (_usesStoreKit) {
+        debugPrint('StoreKit restore failed: $error');
+        _errorMessage =
+            'לא ניתן להתחבר לחנות Apple כדי לשחזר רכישה. נסה שוב מאוחר יותר.';
+      } else {
+        _errorMessage = 'לא ניתן לשחזר רכישות: $error';
+      }
     } finally {
       _isRestoring = false;
       _notifyListeners();
