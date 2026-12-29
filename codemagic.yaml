@@ -116,3 +116,33 @@ workflows:
         auth: integration
         submit_to_testflight: false
         submit_to_app_store: false
+
+  # Read-only preflight for resubmitting the already processed build 22.
+  ios-review-preflight-22:
+    name: Matzav Build 22 review preflight
+    max_build_duration: 10
+    integrations:
+      app_store_connect: Codemagic matzav
+    environment:
+      xcode: latest
+    scripts:
+      - name: Check exact App Store Connect build and review status
+        script: |
+          set -euo pipefail
+          app-store-connect builds list --app-id 6814134567 --build-version-number 22 --platform IOS --not-expired --processing-state VALID --json --api-unauthorized-retries 0
+          app-store-connect apps app-store-versions 6814134567 --platform IOS --json --api-unauthorized-retries 0
+          app-store-connect apps list-review-submissions 6814134567 --platform IOS --json --api-unauthorized-retries 0
+          python3 - <<'PY'
+          import os, time, json, urllib.request
+          import jwt
+          t = int(time.time())
+          token = jwt.encode({'iss':os.environ['APP_STORE_CONNECT_ISSUER_ID'],'iat':t,'exp':t+600,'aud':'appstoreconnect-v1'},os.environ['APP_STORE_CONNECT_PRIVATE_KEY'],algorithm='ES256',headers={'kid':os.environ['APP_STORE_CONNECT_KEY_IDENTIFIER']})
+          def get(path):
+              req=urllib.request.Request('https://api.appstoreconnect.apple.com'+path,headers={'Authorization':'Bearer '+token})
+              return json.load(urllib.request.urlopen(req,timeout=30))['data']
+          iaps=get('/v1/apps/6814134567/inAppPurchasesV2?fields%5BinAppPurchases%5D=productId,state,inAppPurchaseType')
+          for i in iaps:
+              if i['attributes']['productId']=='matzav_premium':
+                  print('Premium product', i['id'], i['attributes'])
+                  print('Premium versions',[(x['id'],x['attributes'].get('state')) for x in get('/v2/inAppPurchases/'+i['id']+'/versions')])
+          PY
