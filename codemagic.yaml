@@ -146,3 +146,16 @@ workflows:
                   print('Premium product', i['id'], i['attributes'])
                   print('Premium versions',[(x['id'],x['attributes'].get('state')) for x in get('/v2/inAppPurchases/'+i['id']+'/versions')])
           PY
+
+  ios-review-submit-22:
+    name: Matzav iOS review submission 22
+    max_build_duration: 10
+    integrations:
+      app_store_connect: Codemagic matzav
+    scripts:
+      - name: Verify Premium configuration and resubmit exact processed Build 22
+        script: |
+          set -euo pipefail
+          CLI_PYTHON="$(head -n 1 "$(command -v app-store-connect)" | cut -c 3-)"
+          test -x "$CLI_PYTHON"
+          "$CLI_PYTHON" scripts/submit_ios_review_22.py apps list
