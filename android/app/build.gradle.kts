@@ -74,6 +74,7 @@ android {
 
 dependencies {
     // Car App Library stays in debug; production Android manifest is unchanged.
+    debugImplementation("androidx.car.app:app:1.7.0")
     debugImplementation("androidx.car.app:app-projected:1.7.0")
     implementation("androidx.work:work-runtime:2.10.5")
     // WorkManager Operation.result exposes Guava ListenableFuture to Kotlin.
