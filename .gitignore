@@ -43,3 +43,6 @@ ios/Flutter/ephemeral/
 .DS_Store
 Thumbs.db
 backup_v25*/
+
+# Generated only for the Android Auto proof of concept
+android/app/src/debug/google-services.json

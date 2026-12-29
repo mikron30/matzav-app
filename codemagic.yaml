@@ -47,3 +47,48 @@ workflows:
       app_store_connect:
         auth: integration
         submit_to_testflight: false
+
+  android-auto-prototype:
+    name: Matzav Android Auto DHU prototype
+    max_build_duration: 30
+    environment:
+      flutter: stable
+      java: 17
+    scripts:
+      - name: Prepare debug-only Firebase config
+        script: python3 scripts/prepare_android_car_debug.py
+      - name: Install Flutter dependencies
+        script: flutter pub get
+      - name: Test existing Flutter logic and car status policy
+        script: |
+          set -e
+          flutter test
+          python3 scripts/test_car_status_policy.py
+          python3 scripts/test_driving_policy.py
+      - name: Compile debug Android Auto APK
+        script: |
+          set -e
+          flutter build apk --debug --build-number=75
+      - name: Verify Android Auto debug manifest
+        script: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          manifests = [p for p in Path('build/app/intermediates').rglob('AndroidManifest.xml')
+                       if 'debug' in str(p) and 'merged' in str(p)]
+          assert manifests, 'merged debug manifest not found'
+          ns = '{http://schemas.android.com/apk/res/android}'
+          for p in manifests:
+              app = ET.parse(p).getroot().find('application')
+              if app is not None and any(s.get(ns+'name', '').endswith('MatzavCarAppService')
+                                        for s in app.findall('service')):
+                  assert any(m.get(ns+'name') == 'com.google.android.gms.car.application'
+                             for m in app.findall('meta-data'))
+                  print('Verified car service and projected manifest:', p)
+                  break
+          else:
+              raise SystemExit('CarAppService not present in merged debug manifest')
+          PY
+    artifacts:
+      - build/app/outputs/flutter-apk/app-debug.apk
