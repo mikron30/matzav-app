@@ -17,6 +17,9 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Explicit opt-in for the Android Auto internal-test candidate only.
+val carInternalTest = providers.environmentVariable("MATZAV_CAR_INTERNAL_TEST")
+    .orNull == "1"
 val configuredAdMobAppId = providers
     .environmentVariable("MATZAV_ADMOB_ANDROID_APP_ID")
     .orNull
@@ -51,17 +54,30 @@ android {
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionName = flutter.versionName + (if (carInternalTest) "-auto-test" else "")
         manifestPlaceholders["matzavAdMobAppId"] =
             configuredAdMobAppId ?: "ca-app-pub-3940256099942544~3347511713"
     }
 
     signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String?
-            keyPassword = keystoreProperties["keyPassword"] as String?
-            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-            storePassword = keystoreProperties["storePassword"] as String?
+            keyAlias = (if (carInternalTest) System.getenv("CM_KEY_ALIAS") else null)
+                ?: keystoreProperties["keyAlias"] as String?
+            keyPassword = (if (carInternalTest) System.getenv("CM_KEY_PASSWORD") else null)
+                ?: keystoreProperties["keyPassword"] as String?
+            storeFile = ((if (carInternalTest) System.getenv("CM_KEYSTORE_PATH") else null)
+                ?: keystoreProperties["storeFile"])?.let { file(it) }
+            storePassword = (if (carInternalTest) System.getenv("CM_KEYSTORE_PASSWORD") else null)
+                ?: keystoreProperties["storePassword"] as String?
+        }
+    }
+
+    // Include the exact tested debug car code only in explicitly opted-in release builds.
+    if (carInternalTest) {
+        sourceSets.getByName("release").apply {
+            manifest.srcFile("src/debug/AndroidManifest.xml")
+            java.srcDirs("src/debug/java", "src/debug/kotlin")
+            res.srcDir("src/debug/res")
         }
     }
 
@@ -73,9 +89,13 @@ android {
 }
 
 dependencies {
-    // Car App Library stays in debug; production Android manifest is unchanged.
+    // Car App Library is debug-only unless explicitly building the internal-test candidate.
     debugImplementation("androidx.car.app:app:1.7.0")
     debugImplementation("androidx.car.app:app-projected:1.7.0")
+    if (carInternalTest) {
+        releaseImplementation("androidx.car.app:app:1.7.0")
+        releaseImplementation("androidx.car.app:app-projected:1.7.0")
+    }
     implementation("androidx.work:work-runtime:2.10.5")
     // WorkManager Operation.result exposes Guava ListenableFuture to Kotlin.
     implementation("com.google.guava:guava:33.4.8-android")

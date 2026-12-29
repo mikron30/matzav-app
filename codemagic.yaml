@@ -99,3 +99,50 @@ workflows:
           PY
     artifacts:
       - build/app/outputs/flutter-apk/app-debug.apk
+
+  android-auto-internal:
+    name: Matzav Android Auto INTERNAL TEST AAB (no publishing)
+    max_build_duration: 30
+    environment:
+      flutter: 3.44.0
+      java: 17
+      android_signing:
+        - matzav_android_upload
+      groups:
+        - matzav_android_internal
+      vars:
+        MATZAV_CAR_INTERNAL_TEST: "1"
+        MATZAV_ADMOB_ANDROID_APP_ID: "ca-app-pub-6120568543364688~4412518406"
+        MATZAV_ADMOB_ANDROID_BANNER_ID: "ca-app-pub-6120568543364688/4517856702"
+    scripts:
+      - name: Verify Android test-only signing and configuration
+        script: |
+          set -e
+          test -n "$CM_KEYSTORE_PATH"
+          test -f "$CM_KEYSTORE_PATH"
+          test -n "$CM_KEYSTORE_PASSWORD"
+          test -n "$CM_KEY_ALIAS"
+          test -n "$CM_KEY_PASSWORD"
+          test "$MATZAV_CAR_INTERNAL_TEST" = "1"
+          python3 scripts/prepare_android_internal_config.py
+          JDK17="$(/usr/libexec/java_home -v 17)"
+          flutter config --jdk-dir="$JDK17"
+      - name: Run existing regressions
+        script: |
+          set -e
+          flutter pub get
+          flutter test
+          python3 scripts/test_car_status_policy.py
+          python3 scripts/test_driving_policy.py
+      - name: Build signed internal-only Android bundle
+        script: |
+          set -e
+          flutter build appbundle --release --build-number=76 --dart-define=MATZAV_ADMOB_ANDROID_BANNER_ID="$MATZAV_ADMOB_ANDROID_BANNER_ID"
+      - name: Verify release manifest and bundle signature
+        script: |
+          set -e
+          python3 scripts/verify_android_internal_manifest.py
+          jarsigner -verify build/app/outputs/bundle/release/app-release.aab
+    artifacts:
+      - build/app/outputs/bundle/release/app-release.aab
+    # Deliberately no publishing step. Upload ONLY to Play Internal Testing.
