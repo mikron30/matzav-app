@@ -52,9 +52,16 @@ workflows:
     name: Matzav Android Auto DHU prototype
     max_build_duration: 30
     environment:
-      flutter: stable
+      flutter: 3.44.0
       java: 17
     scripts:
+      - name: Pin compatible Java for Flutter Gradle
+        script: |
+          set -e
+          JDK17="$(/usr/libexec/java_home -v 17)"
+          flutter config --jdk-dir="$JDK17"
+          flutter --version
+          "$JDK17/bin/java" -version
       - name: Prepare debug-only Firebase config
         script: python3 scripts/prepare_android_car_debug.py
       - name: Install Flutter dependencies
