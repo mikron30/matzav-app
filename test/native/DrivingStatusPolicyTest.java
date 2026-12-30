@@ -81,6 +81,19 @@ public final class DrivingStatusPolicyTest {
         equal("expired DND does not leak into driving", "freeToTalk",
                 apply(timedDnd, change(timedDnd, true)).get("availability"));
 
+        Map<String, Object> legacyBusy = map("activity", "meeting", "availability", "doNotDisturb",
+                "busyAvailabilityPrevious", "canTalk", "activityTimerEndsAt", NOW + 1);
+        equal("retired busy previous restores free", "freeToTalk",
+                apply(legacyBusy, change(legacyBusy, true)).get("availability"));
+        Map<String, Object> legacyTimed = map("activity", "meeting", "availability", "doNotDisturb",
+                "busyAvailabilityPrevious", "doNotDisturb", "availabilityTimerEndsAt", NOW - 1,
+                "availabilityTimerPrevious", "canTalk");
+        equal("retired timed previous restores free", "freeToTalk",
+                apply(legacyTimed, change(legacyTimed, true)).get("availability"));
+        equal("missing availability defaults to free", "freeToTalk", DrivingStatusPolicy.normalizeAvailability(null));
+        equal("retired availability defaults to free", "freeToTalk", DrivingStatusPolicy.normalizeAvailability("canTalk"));
+        equal("intentional DND stays DND", "doNotDisturb", DrivingStatusPolicy.normalizeAvailability("doNotDisturb"));
+
         // Network recovery processes the final persisted EXIT, not stale queued ENTER jobs.
         check("offline enter plus exit never publishes a completed trip", change(home, false).isEmpty());
         check("late callback from old revision is rejected",
