@@ -115,7 +115,7 @@ class UserRepository {
       'photoUrl': user.photoURL,
       'activity': existing.data()?['activity'] ?? ActivityStatus.home.name,
       'availability':
-          existing.data()?['availability'] ?? AvailabilityStatus.canTalk.name,
+          availabilityFromString(existing.data()?['availability'] as String?).name,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
 

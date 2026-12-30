@@ -18,8 +18,8 @@ public final class CarStatusPolicy {
     }
 
     public static String effectiveAvailability(String current, Long end, String previous, long now) {
-        if ("doNotDisturb".equals(current) && end != null && now >= end) return previous;
-        return current;
+        String value = "doNotDisturb".equals(current) && end != null && now >= end ? previous : current;
+        return "canTalk".equals(value) ? "freeToTalk" : value;
     }
 
     public static String activityLabel(String v) {
@@ -42,8 +42,8 @@ public final class CarStatusPolicy {
     public static String availabilityLabel(String v) {
         if (v == null) return "זמינות לא ידועה";
         switch (v) {
+            case "canTalk":
             case "freeToTalk": return "פנוי לשיחה";
-            case "canTalk": return "יכול לדבר";
             case "doNotDisturb": return "נא לא להפריע";
             default: return "זמינות לא ידועה";
         }

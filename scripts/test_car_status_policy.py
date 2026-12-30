@@ -23,13 +23,16 @@ public final class CarStatusCheck {
     eq("doNotDisturb", CarStatusPolicy.effectiveAvailability("doNotDisturb", 101L, "freeToTalk", 100));
     eq("freeToTalk", CarStatusPolicy.effectiveAvailability("doNotDisturb", 100L, "freeToTalk", 100));
     eq(null, CarStatusPolicy.effectiveAvailability("doNotDisturb", 100L, null, 100));
+    eq("freeToTalk", CarStatusPolicy.effectiveAvailability("canTalk", null, null, 100));
+    eq("freeToTalk", CarStatusPolicy.effectiveAvailability("doNotDisturb", 100L, "canTalk", 100));
+    eq("פנוי לשיחה", CarStatusPolicy.availabilityLabel("canTalk"));
     eq("זמינות לא ידועה", CarStatusPolicy.availabilityLabel(null));
     eq("מצב לא זמין", CarStatusPolicy.activityLabel("unrecognized"));
     eq("+972501234567", CarStatusPolicy.dialable("+972 50-123-4567"));
     eq("0501234567", CarStatusPolicy.dialable("(050) 123-4567"));
     for (String invalid : new String[] {null, "", "100", "tel:0501234567", "*123456789#", "0501234567,99", "1234567890123456"})
       eq(null, CarStatusPolicy.dialable(invalid));
-    System.out.println("21 car status and dialing regression checks passed");
+    System.out.println("24 car status and dialing regression checks passed");
   }
 }
 """

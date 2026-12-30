@@ -50,7 +50,7 @@ class BusyAvailabilityService {
           final previous =
               currentAvailability == AvailabilityStatus.doNotDisturb &&
                   !hasAvailabilityTimer
-              ? AvailabilityStatus.canTalk
+              ? AvailabilityStatus.freeToTalk
               : currentAvailability;
           updates[_previousField] = previous.name;
         }
@@ -76,6 +76,8 @@ class BusyAvailabilityService {
 
         updates['availability'] = restore.name;
         updates[_previousField] = FieldValue.delete();
+      } else if (data['availability'] == 'canTalk') {
+        updates['availability'] = AvailabilityStatus.freeToTalk.name;
       }
 
       if (updates.isEmpty) return;
