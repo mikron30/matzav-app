@@ -121,24 +121,30 @@ public final class DrivingStatusPolicy {
         return value instanceof Number && ((Number) value).longValue() <= now;
     }
 
+    /** Maps the retired callable status to the supported available state. */
+    public static String normalizeAvailability(Object value) {
+        return "doNotDisturb".equals(value) ? "doNotDisturb" : "freeToTalk";
+    }
+
     private static void adjustAvailability(Map<String, Object> profile,
             Map<String, Object> changes, String activity, long now) {
-        String current = string(profile.get("availability"), "canTalk");
+        String current = normalizeAvailability(profile.get("availability"));
         String previous = string(profile.get("busyAvailabilityPrevious"), null);
         if ("meeting".equals(activity)) {
             if (previous == null) {
                 String restore = "doNotDisturb".equals(current)
-                        && profile.get("availabilityTimerEndsAt") == null ? "canTalk" : current;
+                        && profile.get("availabilityTimerEndsAt") == null ? "freeToTalk" : current;
                 changes.put("busyAvailabilityPrevious", restore);
             }
             if (!"doNotDisturb".equals(current)) changes.put("availability", "doNotDisturb");
         } else if (previous != null) {
+            previous = normalizeAvailability(previous);
             if ("doNotDisturb".equals(previous) && expired(profile.get("availabilityTimerEndsAt"), now)) {
-                previous = string(profile.get("availabilityTimerPrevious"), "canTalk");
+                previous = normalizeAvailability(profile.get("availabilityTimerPrevious"));
                 changes.put("availabilityTimerEndsAt", null);
                 changes.put("availabilityTimerPrevious", null);
             }
-            if (!Objects.equals(current, previous)) changes.put("availability", previous);
+            if (!Objects.equals(profile.get("availability"), previous)) changes.put("availability", previous);
             changes.put("busyAvailabilityPrevious", null);
         }
     }

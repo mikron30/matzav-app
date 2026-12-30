@@ -148,13 +148,13 @@ class NativeStatusSyncProvider : ContentProvider(),
         data: Map<String, Any>,
         updates: HashMap<String, Any>,
     ) {
-        val current = data["availability"] as? String ?: "canTalk"
+        val current = DrivingStatusPolicy.normalizeAvailability(data["availability"])
         val previous = data[BUSY_PREVIOUS_AVAILABILITY] as? String
 
         if (previous.isNullOrEmpty()) {
             val hasTimer = data["availabilityTimerEndsAt"] != null
             val value = if (current == "doNotDisturb" && !hasTimer) {
-                "canTalk"
+                "freeToTalk"
             } else {
                 current
             }
@@ -171,12 +171,12 @@ class NativeStatusSyncProvider : ContentProvider(),
         updates: HashMap<String, Any>,
     ) {
         val previous = data[BUSY_PREVIOUS_AVAILABILITY] as? String ?: return
-        var restore = previous
+        var restore = DrivingStatusPolicy.normalizeAvailability(previous)
 
         if (restore == "doNotDisturb") {
             val end = data["availabilityTimerEndsAt"] as? Timestamp
             if (end != null && end.toDate().time <= System.currentTimeMillis()) {
-                restore = data["availabilityTimerPrevious"] as? String ?: "canTalk"
+                restore = DrivingStatusPolicy.normalizeAvailability(data["availabilityTimerPrevious"])
                 updates["availabilityTimerEndsAt"] = FieldValue.delete()
                 updates["availabilityTimerPrevious"] = FieldValue.delete()
             }

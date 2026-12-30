@@ -11,7 +11,7 @@ enum ActivityStatus {
   abroad,
 }
 
-enum AvailabilityStatus { freeToTalk, canTalk, doNotDisturb }
+enum AvailabilityStatus { freeToTalk, doNotDisturb }
 
 extension ActivityStatusUi on ActivityStatus {
   String get label => switch (this) {
@@ -44,13 +44,11 @@ extension ActivityStatusUi on ActivityStatus {
 extension AvailabilityStatusUi on AvailabilityStatus {
   String get label => switch (this) {
         AvailabilityStatus.freeToTalk => 'פנוי לשיחה',
-        AvailabilityStatus.canTalk => 'יכול לדבר',
         AvailabilityStatus.doNotDisturb => 'נא לא להפריע',
       };
 
   String get emoji => switch (this) {
         AvailabilityStatus.freeToTalk => '🟢',
-        AvailabilityStatus.canTalk => '🟡',
         AvailabilityStatus.doNotDisturb => '🔴',
       };
 }
@@ -63,8 +61,8 @@ ActivityStatus activityFromString(String? value) {
 }
 
 AvailabilityStatus availabilityFromString(String? value) {
-  return AvailabilityStatus.values.firstWhere(
-    (e) => e.name == value,
-    orElse: () => AvailabilityStatus.canTalk,
-  );
+  // Legacy canTalk and missing values were callable; preserve that meaning.
+  return value == AvailabilityStatus.doNotDisturb.name
+      ? AvailabilityStatus.doNotDisturb
+      : AvailabilityStatus.freeToTalk;
 }
