@@ -17,6 +17,10 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Use Codemagic's imported upload key only when the CI workflow opts in.
+val ciAndroidSigning = providers.environmentVariable("MATZAV_ANDROID_CI_SIGNING")
+    .orNull == "1"
+
 val configuredAdMobAppId = providers
     .environmentVariable("MATZAV_ADMOB_ANDROID_APP_ID")
     .orNull
@@ -58,10 +62,14 @@ android {
 
     signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String?
-            keyPassword = keystoreProperties["keyPassword"] as String?
-            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-            storePassword = keystoreProperties["storePassword"] as String?
+            keyAlias = (if (ciAndroidSigning) System.getenv("CM_KEY_ALIAS") else null)
+                ?: keystoreProperties["keyAlias"] as String?
+            keyPassword = (if (ciAndroidSigning) System.getenv("CM_KEY_PASSWORD") else null)
+                ?: keystoreProperties["keyPassword"] as String?
+            storeFile = ((if (ciAndroidSigning) System.getenv("CM_KEYSTORE_PATH") else null)
+                ?: keystoreProperties["storeFile"])?.let { file(it) }
+            storePassword = (if (ciAndroidSigning) System.getenv("CM_KEYSTORE_PASSWORD") else null)
+                ?: keystoreProperties["storePassword"] as String?
         }
     }
 

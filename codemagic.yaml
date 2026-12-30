@@ -47,3 +47,67 @@ workflows:
       app_store_connect:
         auth: integration
         submit_to_testflight: false
+
+  android-mobile-release:
+    name: Matzav Android signed AAB (no publishing)
+    max_build_duration: 30
+    environment:
+      flutter: 3.44.0
+      java: 17
+      android_signing:
+        - matzav_android_upload
+      groups:
+        - matzav_android_internal
+      vars:
+        MATZAV_ANDROID_CI_SIGNING: "1"
+        MATZAV_ADMOB_ANDROID_APP_ID: "ca-app-pub-6120568543364688~4412518406"
+        MATZAV_ADMOB_ANDROID_BANNER_ID: "ca-app-pub-6120568543364688/4517856702"
+    scripts:
+      - name: Verify Android signing and Firebase configuration
+        script: |
+          set -e
+          test -f "$CM_KEYSTORE_PATH"
+          test -n "$CM_KEYSTORE_PASSWORD"
+          test -n "$CM_KEY_ALIAS"
+          test -n "$CM_KEY_PASSWORD"
+          python3 scripts/prepare_android_internal_config.py
+          JDK17="$(/usr/libexec/java_home -v 17)"
+          flutter config --jdk-dir="$JDK17"
+      - name: Run Flutter and driving regressions
+        script: |
+          set -e
+          flutter pub get
+          flutter test
+          python3 scripts/test_driving_policy.py
+      - name: Build signed mobile-only Android bundle
+        script: |
+          set -e
+          flutter build appbundle --release --dart-define=MATZAV_ADMOB_ANDROID_BANNER_ID="$MATZAV_ADMOB_ANDROID_BANNER_ID"
+      - name: Verify bundle signature and mobile-only manifest
+        script: |
+          set -eo pipefail
+          jarsigner -verify build/app/outputs/bundle/release/app-release.aab | tee /tmp/matzav-aab-signature.txt
+          grep -Fx 'jar verified.' /tmp/matzav-aab-signature.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          paths = [p for p in Path('build/app/intermediates').rglob('AndroidManifest.xml')
+                   if 'release' in str(p).lower() and 'merged' in str(p).lower()]
+          assert paths, 'No release merged manifest'
+          ns = '{http://schemas.android.com/apk/res/android}'
+          found = False
+          for p in paths:
+              app = ET.parse(p).getroot().find('application')
+              if app is None:
+                  continue
+              found = True
+              assert not any(s.get(ns+'name', '').endswith('MatzavCarAppService')
+                             for s in app.findall('service')), 'Car service must not be in mobile release'
+              assert not any(m.get(ns+'name') == 'com.google.android.gms.car.application'
+                             for m in app.findall('meta-data')), 'Car metadata must not be in mobile release'
+          assert found, 'No application in release merged manifests'
+          print('Verified mobile release excludes Android Auto prototype')
+          PY
+    artifacts:
+      - build/app/outputs/bundle/release/app-release.aab
+    # Deliberately no publishing. Verify release scope and version in Play Console before upload.
